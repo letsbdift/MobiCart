@@ -1,0 +1,257 @@
+package com.mobicart.ui.screens.settings
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.mobicart.BuildConfig
+import com.mobicart.data.model.Branch
+import com.mobicart.ui.theme.MobiColors
+import com.mobicart.ui.viewmodel.MobiCartViewModel
+import com.mobicart.util.Formatters
+import com.mobicart.util.GeminiModelManager
+import kotlinx.coroutines.launch
+
+@Composable
+fun MyShopAndBranchesScreen(
+    vm: MobiCartViewModel,
+    onRequestPin: (() -> Unit) -> Unit,
+    onLogout: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val shopConfig by vm.shopConfig.collectAsState()
+    val branches by vm.branches.collectAsState()
+    val transfers by vm.stockTransfers.collectAsState()
+    val currentUser by vm.currentUser.collectAsState()
+    val activeModel by GeminiModelManager.activeModelFlow.collectAsState()
+
+    var shopName by remember(shopConfig) { mutableStateOf(shopConfig.shopName) }
+    var ownerName by remember(shopConfig) { mutableStateOf(shopConfig.ownerName) }
+    var gstin by remember(shopConfig) { mutableStateOf(shopConfig.gstin) }
+    var phone by remember(shopConfig) { mutableStateOf(shopConfig.phone) }
+    var address by remember(shopConfig) { mutableStateOf(shopConfig.address) }
+    var invoiceFooter by remember(shopConfig) { mutableStateOf(shopConfig.invoiceFooter) }
+    var staffPin by remember(shopConfig) { mutableStateOf(shopConfig.staffPin) }
+    var geminiKey by remember { mutableStateOf(GeminiModelManager.getApiKey(context)) }
+
+    var showAddBranch by remember { mutableStateOf(false) }
+
+    if (showAddBranch) {
+        var bName by remember { mutableStateOf("") }
+        var bCode by remember { mutableStateOf("") }
+        var bPhone by remember { mutableStateOf("") }
+        var bAddress by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddBranch = false },
+            title = { Text("Add Store Branch", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = bName, onValueChange = { bName = it }, label = { Text("Branch Name *") }, singleLine = true)
+                    OutlinedTextField(value = bCode, onValueChange = { bCode = it }, label = { Text("Branch Code (e.g. BLR-04) *") }, singleLine = true)
+                    OutlinedTextField(value = bPhone, onValueChange = { bPhone = it }, label = { Text("Phone") }, singleLine = true)
+                    OutlinedTextField(value = bAddress, onValueChange = { bAddress = it }, label = { Text("Address") })
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (bName.isBlank() || bCode.isBlank()) return@Button
+                    vm.saveBranch(Branch(name = bName, code = bCode, phone = bPhone, address = bAddress)) {
+                        showAddBranch = false
+                    }
+                }) { Text("Create Branch") }
+            },
+            dismissButton = { TextButton(onClick = { showAddBranch = false }) { Text("Cancel") } }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("My Shop & Branches", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+        // Signed-in Profile Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(currentUser?.name ?: "Guest", fontWeight = FontWeight.Bold)
+                    Text("${currentUser?.role ?: ""} • ${currentUser?.email ?: ""}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                }
+                OutlinedButton(onClick = onLogout) {
+                    Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Sign Out")
+                }
+            }
+        }
+
+        // Business Profile & Staff PIN
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Business Profile & Staff PIN Security", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = shopName, onValueChange = { shopName = it }, label = { Text("Shop Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = ownerName, onValueChange = { ownerName = it }, label = { Text("Owner") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(value = gstin, onValueChange = { gstin = it }, label = { Text("GSTIN") }, modifier = Modifier.weight(1f), singleLine = true)
+                }
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = invoiceFooter, onValueChange = { invoiceFooter = it }, label = { Text("Invoice Footer Terms") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = staffPin,
+                    onValueChange = { staffPin = it.filter { c -> c.isDigit() }.take(4) },
+                    label = { Text("4-Digit Staff PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        onRequestPin {
+                            vm.saveShopConfig(
+                                shopConfig.copy(
+                                    shopName = shopName,
+                                    ownerName = ownerName,
+                                    gstin = gstin,
+                                    phone = phone,
+                                    address = address,
+                                    invoiceFooter = invoiceFooter,
+                                    staffPin = staffPin.ifBlank { "1234" }
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save Shop & PIN Settings")
+                }
+            }
+        }
+
+        // Branches
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Store Branches (${branches.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { showAddBranch = true }) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Branch")
+                    }
+                }
+                branches.forEach { b ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${b.name} (${b.code})", fontWeight = FontWeight.SemiBold)
+                            Text(b.address, style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        }
+                        if (b.isHeadquarters) {
+                            AssistChip(onClick = {}, label = { Text("HQ", style = MaterialTheme.typography.labelSmall) })
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+
+        // Inter-Branch Transfer Audit Log
+        if (transfers.isNotEmpty()) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Inter-Branch Stock Transfer Audit Log", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    transfers.take(8).forEach { xfer ->
+                        Text(
+                            "${xfer.deviceTitle} (${xfer.imei.takeLast(6)}): ${xfer.fromBranchName} -> ${xfer.toBranchName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "By ${xfer.transferredBy} • ${Formatters.dateTime(xfer.timestamp)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MobiColors.TextMuted
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+
+        // Gemini AI Configuration
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Gemini AI Assistant (Optional)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Active Model: $activeModel", style = MaterialTheme.typography.labelSmall, color = MobiColors.TealAccent)
+                OutlinedTextField(
+                    value = geminiKey,
+                    onValueChange = { geminiKey = it },
+                    label = { Text("Google Gemini API Key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            GeminiModelManager.saveApiKey(context, geminiKey)
+                            vm.showMessage("Gemini API key saved")
+                        }
+                    ) { Text("Save Key") }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            GeminiModelManager.saveApiKey(context, geminiKey)
+                            scope.launch {
+                                GeminiModelManager.refreshAvailableModels(context)
+                                    .onSuccess { vm.showMessage("Synced ${it.size} Gemini models") }
+                                    .onFailure { vm.showMessage("Sync error: ${it.message}") }
+                            }
+                        }
+                    ) { Text("Sync Models") }
+                }
+            }
+        }
+
+        if (BuildConfig.IS_DEMO) {
+            OutlinedButton(
+                onClick = { vm.resetDemoDatabase() },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MobiColors.RoseDanger),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.RestartAlt, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Reset Offline Demo Database")
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+}

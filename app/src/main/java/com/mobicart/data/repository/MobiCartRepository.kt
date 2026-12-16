@@ -1,0 +1,412 @@
+package com.mobicart.data.repository
+
+import com.mobicart.data.model.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class MobiCartRepository @Inject constructor(
+    private val genericRepo: GenericRepository
+) {
+    val branchesFlow: Flow<List<Branch>> = genericRepo.getCollection(Collections.BRANCHES)
+    val devicesFlow: Flow<List<PhoneDevice>> = genericRepo.getCollection(Collections.DEVICES)
+    val transactionsFlow: Flow<List<Transaction>> = genericRepo.getCollection(Collections.TRANSACTIONS)
+    val dealersFlow: Flow<List<Dealer>> = genericRepo.getCollection(Collections.DEALERS)
+    val ledgerEntriesFlow: Flow<List<LedgerEntry>> = genericRepo.getCollection(Collections.LEDGER_ENTRIES)
+    val simSalesFlow: Flow<List<SimSale>> = genericRepo.getCollection(Collections.SIM_SALES)
+    val pendingItemsFlow: Flow<List<PendingItem>> = genericRepo.getCollection(Collections.PENDING_ITEMS)
+    val stockTransfersFlow: Flow<List<StockTransfer>> = genericRepo.getCollection(Collections.STOCK_TRANSFERS)
+    val stockAuditsFlow: Flow<List<StockAuditRecord>> = genericRepo.getCollection(Collections.STOCK_AUDITS)
+    val tacSpecsFlow: Flow<List<TacSpec>> = genericRepo.getCollection(Collections.TAC_CATALOG)
+    val usersFlow: Flow<List<StaffUser>> = genericRepo.getCollection(Collections.USERS)
+
+    val shopConfigFlow: Flow<ShopConfig> = genericRepo.getCollection<ShopConfig>(Collections.SHOP_CONFIG)
+        .map { list -> list.firstOrNull() ?: ShopConfig() }
+
+    suspend fun saveShopConfig(config: ShopConfig): Result<Unit> =
+        genericRepo.setDocument(Collections.SHOP_CONFIG, config.id.ifBlank { "default" }, config)
+
+    suspend fun saveBranch(branch: Branch): Result<String> {
+        return if (branch.id.isBlank()) {
+            genericRepo.addDocument(Collections.BRANCHES, branch)
+        } else {
+            genericRepo.setDocument(Collections.BRANCHES, branch.id, branch).map { branch.id }
+        }
+    }
+
+    suspend fun saveDealer(dealer: Dealer): Result<String> {
+        return if (dealer.id.isBlank()) {
+            genericRepo.addDocument(Collections.DEALERS, dealer)
+        } else {
+            genericRepo.setDocument(Collections.DEALERS, dealer.id, dealer).map { dealer.id }
+        }
+    }
+
+    suspend fun buyPhoneFromCustomer(device: PhoneDevice): Result<String> {
+        val deviceResult = genericRepo.addDocument(Collections.DEVICES, device)
+        val deviceId = deviceResult.getOrElse { return Result.failure(it) }
+        val savedDevice = device.copy(id = deviceId)
+
+        val dueAmount = (savedDevice.buyPrice - savedDevice.paidAmount).coerceAtLeast(0.0)
+        val invNo = "PUR-${savedDevice.branchId.takeLast(4).uppercase()}-${(1000..9999).random()}"
+
+        val txn = Transaction(
+            branchId = savedDevice.branchId,
+            type = TransactionType.CUSTOMER_BUY,
+            invoiceNumber = invNo,
+            deviceId = deviceId,
+            imei = savedDevice.imei,
+            itemTitle = savedDevice.displayTitle(),
+            partyName = savedDevice.customerName,
+            partyPhone = savedDevice.customerPhone,
+            amount = savedDevice.buyPrice,
+            paidAmount = savedDevice.paidAmount,
+            dueAmount = dueAmount,
+            paymentMode = savedDevice.paymentMode,
+            paymentStatus = savedDevice.paymentStatus,
+            notes = savedDevice.notes
+        )
+        genericRepo.addDocument(Collections.TRANSACTIONS, txn)
+
+        if (dueAmount > 0.0) {
+            genericRepo.addDocument(
+                Collections.LEDGER_ENTRIES,
+                LedgerEntry(
+                    branchId = savedDevice.branchId,
+                    partyType = "CustomerBuyDue",
+                    partyId = savedDevice.customerPhone,
+                    partyName = savedDevice.customerName,
+                    partyPhone = savedDevice.customerPhone,
+                    entryType = "Credit",
+                    amount = dueAmount,
+                    balanceAfter = dueAmount,
+                    paymentMode = savedDevice.paymentMode,
+                    referenceId = deviceId,
+                    imei = savedDevice.imei,
+                    dueDate = System.currentTimeMillis() + 7L * 86_400_000L,
+                    description = "Balance payable to seller for ${savedDevice.displayTitle()}"
+                )
+            )
+        }
+
+        if (!savedDevice.kycComplete) {
+            genericRepo.addDocument(
+                Collections.PENDING_ITEMS,
+                PendingItem(
+                    branchId = savedDevice.branchId,
+                    deviceId = deviceId,
+                    imei = savedDevice.imei,
+                    deviceTitle = savedDevice.displayTitle(),
+                    category = PendingCategory.INCOMPLETE_KYC,
+                    description = "Customer KYC pending for ${savedDevice.customerName}"
+                )
+            )
+        }
+
+        if (!savedDevice.hasBox || !savedDevice.hasCharger) {
+            val missing = buildList {
+                if (!savedDevice.hasBox) add("Box")
+                if (!savedDevice.hasCharger) add("Charger")
+            }.joinToString(" & ")
+            genericRepo.addDocument(
+                Collections.PENDING_ITEMS,
+                PendingItem(
+                    branchId = savedDevice.branchId,
+                    deviceId = deviceId,
+                    imei = savedDevice.imei,
+                    deviceTitle = savedDevice.displayTitle(),
+                    category = PendingCategory.MISSING_ACCESSORIES,
+                    description = "Missing accessories: $missing"
+                )
+            )
+        }
+
+        return Result.success(deviceId)
+    }
+
+    suspend fun bulkDealerBuy(
+        dealer: Dealer,
+        branchId: String,
+        devices: List<PhoneDevice>,
+        paidNow: Double,
+        paymentMode: String,
+        dueDate: Long
+    ): Result<String> {
+        if (devices.isEmpty()) return Result.failure(IllegalArgumentException("No devices in dealer batch"))
+        val totalBatchCost = devices.sumOf { it.buyPrice }
+        val dueAmount = (totalBatchCost - paidNow).coerceAtLeast(0.0)
+        val batchNo = "B2B-${branchId.takeLast(4).uppercase()}-${(100..999).random()}"
+
+        devices.forEach { d ->
+            val prepared = d.copy(
+                branchId = branchId,
+                sourceType = "Dealer",
+                dealerId = dealer.id,
+                dealerName = dealer.shopName,
+                kycComplete = true,
+                paymentMode = paymentMode,
+                paymentStatus = if (dueAmount <= 0) PaymentStatus.PAID else PaymentStatus.PARTIAL
+            )
+            genericRepo.addDocument(Collections.DEVICES, prepared)
+        }
+
+        val txn = Transaction(
+            branchId = branchId,
+            type = TransactionType.DEALER_BUY,
+            invoiceNumber = batchNo,
+            imei = devices.first().imei,
+            itemTitle = "${dealer.shopName} Lot (${devices.size} Units)",
+            partyId = dealer.id,
+            partyName = dealer.shopName,
+            partyPhone = dealer.phone,
+            amount = totalBatchCost,
+            paidAmount = paidNow,
+            dueAmount = dueAmount,
+            dueDate = dueDate,
+            paymentMode = paymentMode,
+            paymentStatus = when {
+                dueAmount <= 0.0 -> PaymentStatus.PAID
+                paidNow <= 0.0 -> PaymentStatus.DUE
+                else -> PaymentStatus.PARTIAL
+            },
+            itemCount = devices.size
+        )
+        val txnId = genericRepo.addDocument(Collections.TRANSACTIONS, txn).getOrDefault(UUID.randomUUID().toString())
+
+        val newBalance = dealer.currentBalance + dueAmount
+        genericRepo.updateDocument(
+            Collections.DEALERS,
+            dealer.id,
+            dealer.copy(
+                totalPurchased = dealer.totalPurchased + totalBatchCost,
+                totalPaid = dealer.totalPaid + paidNow,
+                currentBalance = newBalance
+            )
+        )
+
+        genericRepo.addDocument(
+            Collections.LEDGER_ENTRIES,
+            LedgerEntry(
+                branchId = branchId,
+                partyType = "Dealer",
+                partyId = dealer.id,
+                partyName = dealer.shopName,
+                partyPhone = dealer.phone,
+                entryType = "Credit",
+                amount = totalBatchCost,
+                balanceAfter = dealer.currentBalance + totalBatchCost,
+                paymentMode = paymentMode,
+                referenceId = txnId,
+                dueDate = dueDate,
+                settled = dueAmount <= 0.0,
+                description = "Bulk Purchase $batchNo (${devices.size} phones)"
+            )
+        )
+
+        if (paidNow > 0.0) {
+            genericRepo.addDocument(
+                Collections.LEDGER_ENTRIES,
+                LedgerEntry(
+                    branchId = branchId,
+                    partyType = "Dealer",
+                    partyId = dealer.id,
+                    partyName = dealer.shopName,
+                    partyPhone = dealer.phone,
+                    entryType = "Debit",
+                    amount = paidNow,
+                    balanceAfter = newBalance,
+                    paymentMode = paymentMode,
+                    referenceId = txnId,
+                    settled = true,
+                    description = "Payment against $batchNo"
+                )
+            )
+        }
+
+        return Result.success(batchNo)
+    }
+
+    suspend fun sellPhone(
+        device: PhoneDevice,
+        customerName: String,
+        customerPhone: String,
+        sellingPrice: Double,
+        discount: Double,
+        paidAmount: Double,
+        paymentMode: String,
+        dueDate: Long
+    ): Result<Transaction> {
+        val netSelling = (sellingPrice - discount).coerceAtLeast(0.0)
+        val dueAmount = (netSelling - paidAmount).coerceAtLeast(0.0)
+        val costBasis = device.totalCost()
+        val netProfit = netSelling - costBasis
+        val payStatus = when {
+            dueAmount <= 0.0 -> PaymentStatus.PAID
+            paidAmount <= 0.0 -> PaymentStatus.DUE
+            else -> PaymentStatus.PARTIAL
+        }
+
+        val updatedDevice = device.copy(
+            status = DeviceStatus.SOLD,
+            readyToSell = false,
+            soldPrice = sellingPrice,
+            discount = discount,
+            soldToCustomerName = customerName,
+            soldToCustomerPhone = customerPhone,
+            paymentMode = paymentMode,
+            paymentStatus = payStatus,
+            paidAmount = paidAmount,
+            soldAt = System.currentTimeMillis()
+        )
+        genericRepo.updateDocument(Collections.DEVICES, device.id, updatedDevice)
+
+        val invoiceNo = "INV-${device.branchId.takeLast(4).uppercase()}-${(1000..9999).random()}"
+        val txn = Transaction(
+            branchId = device.branchId,
+            type = TransactionType.PHONE_SALE,
+            invoiceNumber = invoiceNo,
+            deviceId = device.id,
+            imei = device.imei,
+            itemTitle = device.displayTitle(),
+            partyName = customerName,
+            partyPhone = customerPhone,
+            amount = netSelling,
+            discount = discount,
+            costBasis = costBasis,
+            profit = netProfit,
+            paidAmount = paidAmount,
+            dueAmount = dueAmount,
+            dueDate = dueDate,
+            paymentMode = paymentMode,
+            paymentStatus = payStatus
+        )
+        val txnId = genericRepo.addDocument(Collections.TRANSACTIONS, txn).getOrDefault("")
+
+        if (dueAmount > 0.0) {
+            genericRepo.addDocument(
+                Collections.LEDGER_ENTRIES,
+                LedgerEntry(
+                    branchId = device.branchId,
+                    partyType = "Customer",
+                    partyId = customerPhone.ifBlank { customerName },
+                    partyName = customerName,
+                    partyPhone = customerPhone,
+                    entryType = "Credit",
+                    amount = dueAmount,
+                    balanceAfter = dueAmount,
+                    paymentMode = paymentMode,
+                    referenceId = txnId,
+                    imei = device.imei,
+                    dueDate = dueDate,
+                    settled = false,
+                    description = "Balance receivable on ${device.displayTitle()} ($invoiceNo)"
+                )
+            )
+        }
+
+        return Result.success(txn.copy(id = txnId))
+    }
+
+    suspend fun updateDevice(device: PhoneDevice): Result<Unit> =
+        genericRepo.updateDocument(Collections.DEVICES, device.id, device)
+
+    suspend fun deleteDevice(deviceId: String): Result<Unit> =
+        genericRepo.deleteDocument(Collections.DEVICES, deviceId)
+
+    suspend fun transferDeviceBranch(
+        device: PhoneDevice,
+        fromBranchName: String,
+        toBranch: Branch,
+        transferredBy: String,
+        notes: String
+    ): Result<Unit> {
+        val transfer = StockTransfer(
+            deviceId = device.id,
+            imei = device.imei,
+            deviceTitle = device.displayTitle(),
+            fromBranchId = device.branchId,
+            fromBranchName = fromBranchName,
+            toBranchId = toBranch.id,
+            toBranchName = toBranch.name,
+            transferredBy = transferredBy,
+            notes = notes
+        )
+        genericRepo.addDocument(Collections.STOCK_TRANSFERS, transfer)
+        return genericRepo.updateDocument(
+            Collections.DEVICES,
+            device.id,
+            device.copy(branchId = toBranch.id)
+        )
+    }
+
+    suspend fun saveDiagnosticReport(device: PhoneDevice, report: DiagnosticReport): Result<Unit> {
+        val passed = report.isOverallPassed()
+        val updated = device.copy(
+            diagnosticPassed = passed,
+            diagnosticReport = report,
+            readyToSell = if (passed && device.status == DeviceStatus.IN_STOCK) true else device.readyToSell
+        )
+        return genericRepo.updateDocument(Collections.DEVICES, device.id, updated)
+    }
+
+    suspend fun recordDealerPayment(
+        dealer: Dealer,
+        amount: Double,
+        paymentMode: String,
+        description: String
+    ): Result<Unit> {
+        val newBalance = (dealer.currentBalance - amount).coerceAtLeast(0.0)
+        genericRepo.updateDocument(
+            Collections.DEALERS,
+            dealer.id,
+            dealer.copy(
+                totalPaid = dealer.totalPaid + amount,
+                currentBalance = newBalance
+            )
+        )
+        return genericRepo.addDocument(
+            Collections.LEDGER_ENTRIES,
+            LedgerEntry(
+                branchId = dealer.branchId,
+                partyType = "Dealer",
+                partyId = dealer.id,
+                partyName = dealer.shopName,
+                partyPhone = dealer.phone,
+                entryType = "Debit",
+                amount = amount,
+                balanceAfter = newBalance,
+                paymentMode = paymentMode,
+                settled = true,
+                description = description.ifBlank { "Payment to ${dealer.shopName}" }
+            )
+        ).map { }
+    }
+
+    suspend fun settleLedgerDue(entry: LedgerEntry): Result<Unit> =
+        genericRepo.updateDocument(
+            Collections.LEDGER_ENTRIES,
+            entry.id,
+            entry.copy(settled = true, balanceAfter = 0.0)
+        )
+
+    suspend fun logSimSale(simSale: SimSale): Result<String> =
+        genericRepo.addDocument(Collections.SIM_SALES, simSale)
+
+    suspend fun addPendingItem(item: PendingItem): Result<String> =
+        genericRepo.addDocument(Collections.PENDING_ITEMS, item)
+
+    suspend fun resolvePendingItem(item: PendingItem): Result<Unit> =
+        genericRepo.updateDocument(
+            Collections.PENDING_ITEMS,
+            item.id,
+            item.copy(resolved = true, resolvedAt = System.currentTimeMillis())
+        )
+
+    suspend fun saveStockAudit(record: StockAuditRecord): Result<String> =
+        genericRepo.addDocument(Collections.STOCK_AUDITS, record)
+
+    suspend fun resetDemoData(): Result<Unit> = genericRepo.clearLocalCache()
+}

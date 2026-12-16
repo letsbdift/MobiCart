@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "100000000001",
+    "project_id": "mobicart-placeholder",
+    "storage_bucket": "mobicart-placeholder.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:100000000001:android:0000000000000000000001",
+        "android_client_info": {
+          "package_name": "com.pdevs.mobicart"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyPlaceholderKeyReplaceWithFirebaseProjectKey"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:100000000001:android:0000000000000000000002",
+        "android_client_info": {
+          "package_name": "com.pdevs.mobicart.demo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyPlaceholderKeyReplaceWithFirebaseProjectKey"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
