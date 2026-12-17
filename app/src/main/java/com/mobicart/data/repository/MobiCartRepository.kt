@@ -2,6 +2,7 @@ package com.mobicart.data.repository
 
 import com.mobicart.data.model.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 import javax.inject.Inject
@@ -45,10 +46,47 @@ class MobiCartRepository @Inject constructor(
         }
     }
 
+    /**
+     * Checks if an IMEI already exists in active (non-sold) inventory to prevent duplicate intake.
+     */
+    suspend fun findDuplicateActiveDevice(imei: String): PhoneDevice? {
+        val clean = imei.filter { it.isDigit() }
+        if (clean.isBlank()) return null
+        val list = devicesFlow.first()
+        return list.firstOrNull { it.imei == clean && it.status != DeviceStatus.SOLD }
+    }
+
+    /**
+     * Persists a device's 8-digit TAC into the catalog so future scans auto-fill immediately.
+     */
+    suspend fun saveTacSpecIfNeeded(device: PhoneDevice) {
+        val digits = device.imei.filter { it.isDigit() }
+        if (digits.length < 8 || device.model.isBlank()) return
+        val tac = digits.substring(0, 8)
+        val spec = TacSpec(
+            id = tac,
+            tac = tac,
+            brand = device.brand,
+            model = device.model,
+            ram = device.ram,
+            storage = device.storage,
+            color = device.color,
+            baseBuybackPrice = device.buyPrice,
+            typicalRetailPrice = device.targetSellPrice
+        )
+        genericRepo.setDocument(Collections.TAC_CATALOG, tac, spec)
+    }
+
     suspend fun buyPhoneFromCustomer(device: PhoneDevice): Result<String> {
+        findDuplicateActiveDevice(device.imei)?.let { dup ->
+            return Result.failure(IllegalStateException("Duplicate IMEI! ${dup.displayTitle()} is already in ${dup.status}."))
+        }
+
         val deviceResult = genericRepo.addDocument(Collections.DEVICES, device)
         val deviceId = deviceResult.getOrElse { return Result.failure(it) }
         val savedDevice = device.copy(id = deviceId)
+
+        saveTacSpecIfNeeded(savedDevice)
 
         val dueAmount = (savedDevice.buyPrice - savedDevice.paidAmount).coerceAtLeast(0.0)
         val invNo = "PUR-${savedDevice.branchId.takeLast(4).uppercase()}-${(1000..9999).random()}"
@@ -64,6 +102,8 @@ class MobiCartRepository @Inject constructor(
             partyPhone = savedDevice.customerPhone,
             amount = savedDevice.buyPrice,
             paidAmount = savedDevice.paidAmount,
+            cashAmount = savedDevice.cashPaid,
+            upiAmount = savedDevice.upiPaid,
             dueAmount = dueAmount,
             paymentMode = savedDevice.paymentMode,
             paymentStatus = savedDevice.paymentStatus,
@@ -151,6 +191,7 @@ class MobiCartRepository @Inject constructor(
                 paymentStatus = if (dueAmount <= 0) PaymentStatus.PAID else PaymentStatus.PARTIAL
             )
             genericRepo.addDocument(Collections.DEVICES, prepared)
+            saveTacSpecIfNeeded(prepared)
         }
 
         val txn = Transaction(
@@ -236,10 +277,23 @@ class MobiCartRepository @Inject constructor(
         sellingPrice: Double,
         discount: Double,
         paidAmount: Double,
+        cashAmount: Double,
+        upiAmount: Double,
         paymentMode: String,
-        dueDate: Long
+        dueDate: Long,
+        warrantyDays: Int,
+        gstNumber: String,
+        enforceMinPriceForSeller: Boolean
     ): Result<Transaction> {
         val netSelling = (sellingPrice - discount).coerceAtLeast(0.0)
+        if (enforceMinPriceForSeller && device.minSellingPrice > 0.0 && netSelling < device.minSellingPrice) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Cannot sell below Admin Minimum Price (₹${device.minSellingPrice.toLong()})"
+                )
+            )
+        }
+
         val dueAmount = (netSelling - paidAmount).coerceAtLeast(0.0)
         val costBasis = device.totalCost()
         val netProfit = netSelling - costBasis
@@ -254,11 +308,14 @@ class MobiCartRepository @Inject constructor(
             readyToSell = false,
             soldPrice = sellingPrice,
             discount = discount,
+            warrantyDays = warrantyDays,
             soldToCustomerName = customerName,
             soldToCustomerPhone = customerPhone,
             paymentMode = paymentMode,
             paymentStatus = payStatus,
             paidAmount = paidAmount,
+            cashPaid = cashAmount,
+            upiPaid = upiAmount,
             soldAt = System.currentTimeMillis()
         )
         genericRepo.updateDocument(Collections.DEVICES, device.id, updatedDevice)
@@ -278,8 +335,12 @@ class MobiCartRepository @Inject constructor(
             costBasis = costBasis,
             profit = netProfit,
             paidAmount = paidAmount,
+            cashAmount = cashAmount,
+            upiAmount = upiAmount,
             dueAmount = dueAmount,
             dueDate = dueDate,
+            warrantyDays = warrantyDays,
+            gstNumber = gstNumber,
             paymentMode = paymentMode,
             paymentStatus = payStatus
         )
@@ -409,4 +470,49 @@ class MobiCartRepository @Inject constructor(
         genericRepo.addDocument(Collections.STOCK_AUDITS, record)
 
     suspend fun resetDemoData(): Result<Unit> = genericRepo.clearLocalCache()
+
+    suspend fun exportSnapshotJson(): MobiCartBackupPayload {
+        return MobiCartBackupPayload(
+            exportedAt = System.currentTimeMillis(),
+            shopConfig = shopConfigFlow.first(),
+            branches = branchesFlow.first(),
+            devices = devicesFlow.first(),
+            transactions = transactionsFlow.first(),
+            dealers = dealersFlow.first(),
+            ledgerEntries = ledgerEntriesFlow.first(),
+            simSales = simSalesFlow.first(),
+            pendingItems = pendingItemsFlow.first(),
+            stockTransfers = stockTransfersFlow.first(),
+            tacSpecs = tacSpecsFlow.first()
+        )
+    }
+
+    suspend fun restoreSnapshot(payload: MobiCartBackupPayload): Result<Int> {
+        var count = 0
+        genericRepo.setDocument(Collections.SHOP_CONFIG, payload.shopConfig.id.ifBlank { "default" }, payload.shopConfig)
+        payload.branches.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.BRANCHES, it.id, it); count++ } }
+        payload.devices.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.DEVICES, it.id, it); count++ } }
+        payload.transactions.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.TRANSACTIONS, it.id, it); count++ } }
+        payload.dealers.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.DEALERS, it.id, it); count++ } }
+        payload.ledgerEntries.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.LEDGER_ENTRIES, it.id, it); count++ } }
+        payload.simSales.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.SIM_SALES, it.id, it); count++ } }
+        payload.pendingItems.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.PENDING_ITEMS, it.id, it); count++ } }
+        payload.tacSpecs.forEach { if (it.tac.isNotBlank()) { genericRepo.setDocument(Collections.TAC_CATALOG, it.tac, it); count++ } }
+        return Result.success(count)
+    }
 }
+
+data class MobiCartBackupPayload(
+    val version: Int = 1,
+    val exportedAt: Long = System.currentTimeMillis(),
+    val shopConfig: ShopConfig = ShopConfig(),
+    val branches: List<Branch> = emptyList(),
+    val devices: List<PhoneDevice> = emptyList(),
+    val transactions: List<Transaction> = emptyList(),
+    val dealers: List<Dealer> = emptyList(),
+    val ledgerEntries: List<LedgerEntry> = emptyList(),
+    val simSales: List<SimSale> = emptyList(),
+    val pendingItems: List<PendingItem> = emptyList(),
+    val stockTransfers: List<StockTransfer> = emptyList(),
+    val tacSpecs: List<TacSpec> = emptyList()
+)

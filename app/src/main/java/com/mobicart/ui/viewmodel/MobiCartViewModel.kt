@@ -1,6 +1,8 @@
 package com.mobicart.ui.viewmodel
 
+import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,6 +10,7 @@ import com.mobicart.data.model.*
 import com.mobicart.data.repository.AuthRepository
 import com.mobicart.data.repository.MobiCartRepository
 import com.mobicart.data.repository.StorageRepository
+import com.mobicart.util.BackupManager
 import com.mobicart.util.Formatters
 import com.mobicart.util.GeminiModelManager
 import com.mobicart.util.ImageCompressor
@@ -22,14 +25,22 @@ data class DashboardMetrics(
     val todayProfit: Double = 0.0,
     val todaySales: Double = 0.0,
     val todayPurchases: Double = 0.0,
+    val todayCashCollection: Double = 0.0,
+    val todayUpiCollection: Double = 0.0,
     val currentStockCount: Int = 0,
     val readyToSellCount: Int = 0,
+    val notReadyCount: Int = 0,
     val inRepairCount: Int = 0,
+    val soldStockCount: Int = 0,
     val stockValuation: Double = 0.0,
     val monthlyProfit: Double = 0.0,
     val monthlySales: Double = 0.0,
     val monthlySoldCount: Int = 0,
+    val monthlyPurchaseCount: Int = 0,
+    val monthlyCashCollection: Double = 0.0,
+    val monthlyUpiCollection: Double = 0.0,
     val simCommissionMonth: Double = 0.0,
+    val simSalesTotalMonth: Double = 0.0,
     val receivableDues: Double = 0.0,
     val payableDues: Double = 0.0
 )
@@ -57,6 +68,9 @@ class MobiCartViewModel @Inject constructor(
 ) : ViewModel() {
 
     val currentUser: StateFlow<StaffUser?> = authRepo.currentStaffUser
+
+    val isSellerRole: StateFlow<Boolean> = currentUser.map { UserRole.isSeller(it?.role) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val branches: StateFlow<List<Branch>> = repo.branchesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -97,10 +111,10 @@ class MobiCartViewModel @Inject constructor(
     val selectedBranchId: StateFlow<String> = _selectedBranchId.asStateFlow()
 
     val isBranchLocked: StateFlow<Boolean> = currentUser.map { user ->
-        user != null && user.role == UserRole.STAFF && user.branchId != "ALL" && user.branchId.isNotBlank()
+        user != null && UserRole.isSeller(user.role) && user.branchId != "ALL" && user.branchId.isNotBlank()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    // Staff PIN Security (Module 20)
+    // Staff PIN Security
     private val _isPinUnlocked = MutableStateFlow(false)
     val isPinUnlocked: StateFlow<Boolean> = _isPinUnlocked.asStateFlow()
 
@@ -110,11 +124,9 @@ class MobiCartViewModel @Inject constructor(
     private val _buybackSuggestedOffer = MutableStateFlow<Double?>(null)
     val buybackSuggestedOffer: StateFlow<Double?> = _buybackSuggestedOffer.asStateFlow()
 
-    // UI Feedback
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    // AI Assistant state
     private val _aiResponse = MutableStateFlow<String?>(null)
     val aiResponse: StateFlow<String?> = _aiResponse.asStateFlow()
     private val _isAiLoading = MutableStateFlow(false)
@@ -128,10 +140,10 @@ class MobiCartViewModel @Inject constructor(
         viewModelScope.launch {
             currentUser.collect { user ->
                 if (user != null) {
-                    if (user.role == UserRole.STAFF && user.branchId.isNotBlank() && user.branchId != "ALL") {
+                    if (UserRole.isSeller(user.role) && user.branchId.isNotBlank() && user.branchId != "ALL") {
                         _selectedBranchId.value = user.branchId
+                        _isPinUnlocked.value = false
                     } else if (user.branchId.isNotBlank() && user.branchId != "ALL" && _selectedBranchId.value == "ALL") {
-                        // Admins default to their branch, Owners default to ALL
                         if (user.role == UserRole.ADMIN) {
                             _selectedBranchId.value = user.branchId
                         }
@@ -151,9 +163,9 @@ class MobiCartViewModel @Inject constructor(
 
     fun selectBranch(branchId: String) {
         val user = currentUser.value
-        if (user != null && user.role == UserRole.STAFF && user.branchId != "ALL") {
+        if (user != null && UserRole.isSeller(user.role) && user.branchId != "ALL") {
             _selectedBranchId.value = user.branchId
-            showMessage("Staff account is locked to assigned branch.")
+            showMessage("Seller account is locked to assigned branch.")
             return
         }
         _selectedBranchId.value = branchId
@@ -171,6 +183,10 @@ class MobiCartViewModel @Inject constructor(
     }
 
     fun verifyPin(enteredPin: String): Boolean {
+        if (isSellerRole.value) {
+            showMessage("Restricted to Admin / Owner accounts.")
+            return false
+        }
         val configuredPin = shopConfig.value.staffPin.ifBlank { "1234" }
         val userPin = currentUser.value?.pinCode?.ifBlank { configuredPin } ?: configuredPin
         return if (enteredPin == configuredPin || enteredPin == userPin) {
@@ -195,7 +211,7 @@ class MobiCartViewModel @Inject constructor(
         _buybackSuggestedOffer.value = null
     }
 
-    // Filtered Branch-Scoped Flows
+    // Branch-scoped flows
     val devices: StateFlow<List<PhoneDevice>> = combine(allDevices, selectedBranchId) { list, b ->
         if (b == "ALL") list else list.filter { it.branchId == b }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -228,6 +244,48 @@ class MobiCartViewModel @Inject constructor(
         filtered.sortedBy { it.resolved }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val customers: StateFlow<List<CustomerSummary>> = combine(devices, ledgerEntries) { devList, ledList ->
+        val map = linkedMapOf<String, CustomerSummary>()
+        devList.forEach { d ->
+            if (d.customerName.isNotBlank()) {
+                val key = d.customerPhone.ifBlank { d.customerName }.trim()
+                val prev = map[key]
+                map[key] = CustomerSummary(
+                    name = d.customerName,
+                    phone = d.customerPhone,
+                    address = d.customerAddress.ifBlank { prev?.address.orEmpty() },
+                    devicesSoldToCount = prev?.devicesSoldToCount ?: 0,
+                    devicesBoughtFromCount = (prev?.devicesBoughtFromCount ?: 0) + 1,
+                    totalSpend = prev?.totalSpend ?: 0.0,
+                    pendingDue = prev?.pendingDue ?: 0.0
+                )
+            }
+            if (d.soldToCustomerName.isNotBlank()) {
+                val key = d.soldToCustomerPhone.ifBlank { d.soldToCustomerName }.trim()
+                val prev = map[key]
+                map[key] = CustomerSummary(
+                    name = d.soldToCustomerName,
+                    phone = d.soldToCustomerPhone,
+                    address = prev?.address.orEmpty(),
+                    devicesSoldToCount = (prev?.devicesSoldToCount ?: 0) + 1,
+                    devicesBoughtFromCount = prev?.devicesBoughtFromCount ?: 0,
+                    totalSpend = (prev?.totalSpend ?: 0.0) + (d.soldPrice - d.discount).coerceAtLeast(0.0),
+                    pendingDue = prev?.pendingDue ?: 0.0
+                )
+            }
+        }
+        ledList.filter { !it.settled && it.partyType == "Customer" }.forEach { led ->
+            val key = led.partyPhone.ifBlank { led.partyName }.trim()
+            val prev = map[key]
+            if (prev != null) {
+                map[key] = prev.copy(pendingDue = prev.pendingDue + led.amount)
+            } else {
+                map[key] = CustomerSummary(led.partyName, led.partyPhone, "", 0, 0, 0.0, led.amount)
+            }
+        }
+        map.values.sortedByDescending { it.totalSpend + it.pendingDue }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val dashboardMetrics: StateFlow<DashboardMetrics> = combine(
         devices,
         transactions,
@@ -235,33 +293,40 @@ class MobiCartViewModel @Inject constructor(
         ledgerEntries
     ) { devList, txnList, simList, ledList ->
         val startOfToday = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
         val startOfMonth = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+            set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
         val todaySalesTxns = txnList.filter { it.type == TransactionType.PHONE_SALE && it.timestamp >= startOfToday }
         val todayBuyTxns = txnList.filter {
-            (it.type == TransactionType.CUSTOMER_BUY || it.type == TransactionType.DEALER_BUY) &&
-                it.timestamp >= startOfToday
+            (it.type == TransactionType.CUSTOMER_BUY || it.type == TransactionType.DEALER_BUY) && it.timestamp >= startOfToday
         }
         val todaySims = simList.filter { it.timestamp >= startOfToday }
 
         val monthSalesTxns = txnList.filter { it.type == TransactionType.PHONE_SALE && it.timestamp >= startOfMonth }
+        val monthBuyTxns = txnList.filter {
+            (it.type == TransactionType.CUSTOMER_BUY || it.type == TransactionType.DEALER_BUY) && it.timestamp >= startOfMonth
+        }
         val monthSims = simList.filter { it.timestamp >= startOfMonth }
+
+        fun cashOf(t: Transaction): Double = when {
+            t.cashAmount > 0.0 -> t.cashAmount
+            t.paymentMode == PaymentMode.CASH -> t.paidAmount
+            else -> 0.0
+        }
+        fun upiOf(t: Transaction): Double = when {
+            t.upiAmount > 0.0 -> t.upiAmount
+            t.paymentMode == PaymentMode.UPI -> t.paidAmount
+            else -> 0.0
+        }
 
         val activeStock = devList.filter { it.status != DeviceStatus.SOLD }
         val ready = devList.filter { it.status == DeviceStatus.IN_STOCK && (it.readyToSell || it.diagnosticPassed) }
         val repair = devList.filter { it.status == DeviceStatus.IN_REPAIR }
+        val sold = devList.filter { it.status == DeviceStatus.SOLD }
 
         val receivables = ledList.filter { !it.settled && it.partyType == "Customer" }.sumOf { it.amount }
         val payables = ledList.filter { !it.settled && it.partyType != "Customer" && it.entryType == "Credit" }.sumOf { it.amount }
@@ -270,14 +335,22 @@ class MobiCartViewModel @Inject constructor(
             todayProfit = todaySalesTxns.sumOf { it.profit } + todaySims.sumOf { it.commission },
             todaySales = todaySalesTxns.sumOf { it.amount } + todaySims.sumOf { it.saleAmount },
             todayPurchases = todayBuyTxns.sumOf { it.amount },
+            todayCashCollection = todaySalesTxns.sumOf(::cashOf) + todaySims.filter { it.paymentMode == PaymentMode.CASH }.sumOf { it.saleAmount },
+            todayUpiCollection = todaySalesTxns.sumOf(::upiOf) + todaySims.filter { it.paymentMode == PaymentMode.UPI }.sumOf { it.saleAmount },
             currentStockCount = activeStock.size,
             readyToSellCount = ready.size,
+            notReadyCount = (activeStock.size - ready.size).coerceAtLeast(0),
             inRepairCount = repair.size,
+            soldStockCount = sold.size,
             stockValuation = activeStock.sumOf { it.totalCost() },
             monthlyProfit = monthSalesTxns.sumOf { it.profit } + monthSims.sumOf { it.commission },
             monthlySales = monthSalesTxns.sumOf { it.amount } + monthSims.sumOf { it.saleAmount },
             monthlySoldCount = monthSalesTxns.size,
+            monthlyPurchaseCount = monthBuyTxns.sumOf { it.itemCount.coerceAtLeast(1) },
+            monthlyCashCollection = monthSalesTxns.sumOf(::cashOf) + monthSims.filter { it.paymentMode == PaymentMode.CASH }.sumOf { it.saleAmount },
+            monthlyUpiCollection = monthSalesTxns.sumOf(::upiOf) + monthSims.filter { it.paymentMode == PaymentMode.UPI }.sumOf { it.saleAmount },
             simCommissionMonth = monthSims.sumOf { it.commission },
+            simSalesTotalMonth = monthSims.sumOf { it.saleAmount },
             receivableDues = receivables,
             payableDues = payables
         )
@@ -304,10 +377,7 @@ class MobiCartViewModel @Inject constructor(
     val weeklySeries: StateFlow<List<DailySeriesPoint>> = transactions.map { txnList ->
         val dayMillis = 86_400_000L
         val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
         val todayStart = cal.timeInMillis
         (6 downTo 0).map { offset ->
@@ -315,27 +385,59 @@ class MobiCartViewModel @Inject constructor(
             val end = start + dayMillis
             val dayTxns = txnList.filter { it.type == TransactionType.PHONE_SALE && it.timestamp in start until end }
             val label = if (offset == 0) "Today" else Formatters.date(start).take(6)
-            DailySeriesPoint(
-                label = label,
-                sales = dayTxns.sumOf { it.amount },
-                profit = dayTxns.sumOf { it.profit }
-            )
+            DailySeriesPoint(label, dayTxns.sumOf { it.amount }, dayTxns.sumOf { it.profit })
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Actions
+    // Auth actions
     fun login(email: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch {
-            val res = authRepo.login(email, pass)
-            res.onSuccess { onSuccess() }.onFailure { onError(it.message ?: "Login failed") }
+            authRepo.login(email, pass)
+                .onSuccess { onSuccess() }
+                .onFailure { onError(it.message ?: "Login failed") }
+        }
+    }
+
+    fun register(name: String, email: String, phone: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            authRepo.register(name, email, phone, pass)
+                .onSuccess { onSuccess() }
+                .onFailure { onError(it.message ?: "Registration failed") }
+        }
+    }
+
+    fun sendPasswordReset(email: String) {
+        viewModelScope.launch {
+            authRepo.sendPasswordReset(email)
+                .onSuccess { showMessage("Password reset email sent (if account exists).") }
+                .onFailure { showMessage("Reset error: ${it.message}") }
+        }
+    }
+
+    fun sendMobileOtp(
+        phone: String,
+        activity: Activity?,
+        onCodeSent: (String) -> Unit,
+        onAutoVerified: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        authRepo.sendMobileOtp(phone, activity, onCodeSent, { onAutoVerified() }, onError)
+    }
+
+    fun verifyMobileOtp(phone: String, otp: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            authRepo.verifyMobileOtp(phone, otp)
+                .onSuccess { onSuccess() }
+                .onFailure { onError(it.message ?: "OTP verification failed") }
         }
     }
 
     fun switchDemoRole(user: StaffUser) {
         authRepo.switchDemoRole(user)
-        if (user.role == UserRole.STAFF) {
+        _isPinUnlocked.value = false
+        if (UserRole.isSeller(user.role)) {
             _selectedBranchId.value = user.branchId
-        } else if (user.role == UserRole.OWNER) {
+        } else if (user.role == UserRole.OWNER || user.role == UserRole.SUPER_ADMIN) {
             _selectedBranchId.value = "ALL"
         } else {
             _selectedBranchId.value = user.branchId
@@ -354,16 +456,40 @@ class MobiCartViewModel @Inject constructor(
         return storageRepo.uploadCompressedImage(compressed, folder, prefix)
     }
 
-    fun submitCustomerPurchase(device: PhoneDevice, onDone: (String) -> Unit) {
+    suspend fun saveSignatureBitmap(bitmap: Bitmap, imei: String): Result<String> {
+        val compressed = ImageCompressor.compressBitmapToTarget(bitmap)
+        return storageRepo.uploadCompressedImage(compressed, "signatures", imei.ifBlank { "sig" })
+    }
+
+    fun checkPurchasePlanAllowance(): String? {
+        val cfg = shopConfig.value
+        if (cfg.subscriptionPlan == SubscriptionPlan.BASIC && dashboardMetrics.value.monthlyPurchaseCount >= 45) {
+            return "Basic Plan limit reached (45 purchases/month). Upgrade to Pro in My Shop."
+        }
+        return null
+    }
+
+    fun findActiveDuplicateByImei(imei: String): PhoneDevice? {
+        val clean = imei.filter { it.isDigit() }
+        if (clean.length < 8) return null
+        return allDevices.value.firstOrNull { it.imei == clean && it.status != DeviceStatus.SOLD }
+    }
+
+    fun submitCustomerPurchase(device: PhoneDevice, onDone: (PhoneDevice) -> Unit) {
+        checkPurchasePlanAllowance()?.let { msg ->
+            showMessage(msg)
+            return
+        }
         viewModelScope.launch {
             val targetBranch = if (device.branchId.isBlank() || device.branchId == "ALL") activeWriteBranchId() else device.branchId
-            val res = repo.buyPhoneFromCustomer(device.copy(branchId = targetBranch))
+            val prepared = device.copy(branchId = targetBranch)
+            val res = repo.buyPhoneFromCustomer(prepared)
             res.onSuccess { id ->
                 clearBuybackHandoff()
                 showMessage("Device purchased & added to ${branchName(targetBranch)}")
-                onDone(id)
+                onDone(prepared.copy(id = id))
             }.onFailure {
-                showMessage("Purchase failed: ${it.message}")
+                showMessage(it.message ?: "Purchase failed")
             }
         }
     }
@@ -376,6 +502,10 @@ class MobiCartViewModel @Inject constructor(
         dueDays: Int,
         onDone: (String) -> Unit
     ) {
+        checkPurchasePlanAllowance()?.let { msg ->
+            showMessage(msg)
+            return
+        }
         viewModelScope.launch {
             val dueDate = System.currentTimeMillis() + dueDays * 86_400_000L
             val branchId = activeWriteBranchId()
@@ -396,8 +526,12 @@ class MobiCartViewModel @Inject constructor(
         sellingPrice: Double,
         discount: Double,
         paidAmount: Double,
+        cashAmount: Double,
+        upiAmount: Double,
         paymentMode: String,
         dueDays: Int,
+        warrantyDays: Int,
+        gstNumber: String,
         onSold: (Transaction) -> Unit
     ) {
         viewModelScope.launch {
@@ -409,14 +543,19 @@ class MobiCartViewModel @Inject constructor(
                 sellingPrice = sellingPrice,
                 discount = discount,
                 paidAmount = paidAmount,
+                cashAmount = cashAmount,
+                upiAmount = upiAmount,
                 paymentMode = paymentMode,
-                dueDate = dueDate
+                dueDate = dueDate,
+                warrantyDays = warrantyDays,
+                gstNumber = gstNumber,
+                enforceMinPriceForSeller = isSellerRole.value
             )
             res.onSuccess { txn ->
                 showMessage("Sold ${device.displayTitle()} (${txn.invoiceNumber})")
                 onSold(txn)
             }.onFailure {
-                showMessage("Sale failed: ${it.message}")
+                showMessage(it.message ?: "Sale failed")
             }
         }
     }
@@ -562,6 +701,42 @@ class MobiCartViewModel @Inject constructor(
             repo.resetDemoData()
                 .onSuccess { showMessage("Demo data reset to fresh multi-branch defaults") }
                 .onFailure { showMessage("Reset failed: ${it.message}") }
+        }
+    }
+
+    suspend fun buildEncryptedBackupString(passphrase: String): Result<String> {
+        return try {
+            val payload = repo.exportSnapshotJson()
+            val enc = BackupManager.encryptPayload(payload, passphrase)
+            repo.saveShopConfig(shopConfig.value.copy(lastBackupAt = System.currentTimeMillis()))
+            Result.success(enc)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createShareableBackupUri(passphrase: String): Result<Uri> {
+        return try {
+            val payload = repo.exportSnapshotJson()
+            val res = BackupManager.writeEncryptedBackupToCache(appContext, payload, passphrase)
+            if (res.isSuccess) {
+                repo.saveShopConfig(shopConfig.value.copy(lastBackupAt = System.currentTimeMillis()))
+            }
+            res
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun restoreEncryptedBackup(rawText: String, passphrase: String) {
+        viewModelScope.launch {
+            val payload = BackupManager.decryptPayload(rawText, passphrase).getOrElse {
+                showMessage(it.message ?: "Restore failed")
+                return@launch
+            }
+            repo.restoreSnapshot(payload)
+                .onSuccess { count -> showMessage("Restored $count records from encrypted backup!") }
+                .onFailure { showMessage("Restore error: ${it.message}") }
         }
     }
 

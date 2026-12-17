@@ -36,8 +36,10 @@ object DeviceGrade {
 object PaymentMode {
     const val CASH = "Cash"
     const val UPI = "UPI"
+    const val SPLIT = "Split (Cash+UPI)"
     const val BANK = "Bank"
-    val ALL = listOf(CASH, UPI, BANK)
+    const val DUE = "Due / Credit"
+    val ALL = listOf(CASH, UPI, SPLIT, BANK, DUE)
 }
 
 object PaymentStatus {
@@ -62,10 +64,33 @@ object PendingCategory {
 }
 
 object UserRole {
+    const val SUPER_ADMIN = "Super Admin"
     const val OWNER = "Owner"
     const val ADMIN = "Admin"
-    const val STAFF = "Staff"
-    val ALL = listOf(OWNER, ADMIN, STAFF)
+    const val STAFF = "Seller"
+    val ALL = listOf(SUPER_ADMIN, OWNER, ADMIN, STAFF)
+
+    fun isAdminOrOwner(role: String?): Boolean {
+        return role == SUPER_ADMIN || role == OWNER || role == ADMIN
+    }
+
+    fun isSeller(role: String?): Boolean {
+        return role == STAFF || role.equals("Staff", ignoreCase = true)
+    }
+}
+
+object SubscriptionPlan {
+    const val TRIAL_14_DAY = "14-Day Free Trial"
+    const val BASIC = "Basic (45 Purchases/Mo)"
+    const val PRO = "Pro (Unlimited + Full Reports)"
+    val ALL = listOf(TRIAL_14_DAY, BASIC, PRO)
+}
+
+object ShapathLanguage {
+    const val ENGLISH = "English"
+    const val HINDI = "Hindi"
+    const val BILINGUAL = "Bilingual (Hindi + English)"
+    val ALL = listOf(BILINGUAL, ENGLISH, HINDI)
 }
 
 @IgnoreExtraProperties
@@ -150,17 +175,23 @@ data class PhoneDevice(
     var kycComplete: Boolean = false,
     var kycImageUrls: List<String> = emptyList(),
     var devicePhotoUrls: List<String> = emptyList(),
+    var sellerSignatureUrl: String = "",
+    var shapathGenerated: Boolean = false,
     var hasBox: Boolean = false,
     var hasCharger: Boolean = false,
     var hasBill: Boolean = false,
     var buyPrice: Double = 0.0,
     var repairCost: Double = 0.0,
     var targetSellPrice: Double = 0.0,
+    var minSellingPrice: Double = 0.0,
     var soldPrice: Double = 0.0,
     var discount: Double = 0.0,
+    var warrantyDays: Int = 7,
     var paymentMode: String = PaymentMode.CASH,
     var paymentStatus: String = PaymentStatus.PAID,
     var paidAmount: Double = 0.0,
+    var cashPaid: Double = 0.0,
+    var upiPaid: Double = 0.0,
     var soldToCustomerName: String = "",
     var soldToCustomerPhone: String = "",
     var soldAt: Long = 0L,
@@ -172,6 +203,7 @@ data class PhoneDevice(
     fun totalCost(): Double = buyPrice + repairCost
     fun netProfit(): Double = if (status == DeviceStatus.SOLD) (soldPrice - discount - totalCost()) else 0.0
     fun displayTitle(): String = listOf(brand, model, storage).filter { it.isNotBlank() }.joinToString(" ")
+    fun readyStatusLabel(): String = if (status == DeviceStatus.IN_STOCK && (readyToSell || diagnosticPassed)) "Ready" else "Not Ready"
 }
 
 @IgnoreExtraProperties
@@ -191,8 +223,12 @@ data class Transaction(
     var costBasis: Double = 0.0,
     var profit: Double = 0.0,
     var paidAmount: Double = 0.0,
+    var cashAmount: Double = 0.0,
+    var upiAmount: Double = 0.0,
     var dueAmount: Double = 0.0,
     var dueDate: Long = 0L,
+    var warrantyDays: Int = 7,
+    var gstNumber: String = "",
     var paymentMode: String = PaymentMode.CASH,
     var paymentStatus: String = PaymentStatus.PAID,
     var itemCount: Int = 1,
@@ -211,7 +247,7 @@ data class Dealer(
     var gstin: String = "",
     var totalPurchased: Double = 0.0,
     var totalPaid: Double = 0.0,
-    var currentBalance: Double = 0.0, // Positive = payable to dealer
+    var currentBalance: Double = 0.0,
     var notes: String = "",
     var createdAt: Long = System.currentTimeMillis()
 )
@@ -224,7 +260,7 @@ data class LedgerEntry(
     var partyId: String = "",
     var partyName: String = "",
     var partyPhone: String = "",
-    var entryType: String = "Credit", // "Debit" (payment made / received) or "Credit" (purchase payable / customer receivable)
+    var entryType: String = "Credit",
     var amount: Double = 0.0,
     var balanceAfter: Double = 0.0,
     var paymentMode: String = PaymentMode.CASH,
@@ -299,7 +335,7 @@ data class StockAuditRecord(
 
 @IgnoreExtraProperties
 data class TacSpec(
-    @DocumentId var id: String = "", // 8-digit TAC
+    @DocumentId var id: String = "",
     var tac: String = "",
     var brand: String = "",
     var model: String = "",
@@ -321,7 +357,12 @@ data class ShopConfig(
     var address: String = "MG Road, Bengaluru, Karnataka 560001",
     var invoiceFooter: String = "Thank you for choosing MobiCart! Warranty as per invoice terms.",
     var staffPin: String = "1234",
-    var currencySymbol: String = "₹"
+    var defaultWarrantyDays: Int = 7,
+    var defaultPrintFormat: String = "A4", // "A4" or "Thermal 80mm"
+    var currencySymbol: String = "₹",
+    var subscriptionPlan: String = SubscriptionPlan.TRIAL_14_DAY,
+    var trialStartedAt: Long = System.currentTimeMillis(),
+    var lastBackupAt: Long = 0L
 )
 
 @IgnoreExtraProperties
@@ -329,9 +370,20 @@ data class StaffUser(
     @DocumentId var id: String = "",
     var name: String = "",
     var email: String = "",
+    var phone: String = "",
     var role: String = UserRole.OWNER,
-    var branchId: String = "ALL", // "ALL" for Owner/Admin, specific branchId for Staff
+    var branchId: String = "ALL",
     var status: String = "approved",
     var pinCode: String = "1234",
     var createdAt: Long = System.currentTimeMillis()
+)
+
+data class CustomerSummary(
+    val name: String,
+    val phone: String,
+    val address: String,
+    val devicesSoldToCount: Int,
+    val devicesBoughtFromCount: Int,
+    val totalSpend: Double,
+    val pendingDue: Double
 )

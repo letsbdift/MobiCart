@@ -25,9 +25,11 @@ import com.mobicart.ui.screens.diagnostics.BuybackCalculatorScreen
 import com.mobicart.ui.screens.diagnostics.PhoneCheckScreen
 import com.mobicart.ui.screens.purchasing.BuyPhoneScreen
 import com.mobicart.ui.screens.purchasing.DealerBuyScreen
+import com.mobicart.ui.screens.reports.ReportsScreen
 import com.mobicart.ui.screens.sales.SalesHistoryScreen
 import com.mobicart.ui.screens.sales.SellPhoneScreen
 import com.mobicart.ui.screens.sales.SimSaleScreen
+import com.mobicart.ui.screens.settings.CustomerDirectoryScreen
 import com.mobicart.ui.screens.settings.MyShopAndBranchesScreen
 import com.mobicart.ui.screens.stock.*
 import com.mobicart.ui.theme.MobiColors
@@ -37,6 +39,7 @@ import kotlinx.coroutines.launch
 object Routes {
     const val LOGIN = "login"
     const val DASHBOARD = "dashboard"
+    const val REPORTS = "reports"
     const val BUY_PHONE = "buy_phone"
     const val DEALER_BUY = "dealer_buy"
     const val BUYBACK_CALC = "buyback_calc"
@@ -52,6 +55,7 @@ object Routes {
     const val DUES = "dues"
     const val PENDING_ITEMS = "pending_items"
     const val KYC_MANAGEMENT = "kyc_management"
+    const val CUSTOMERS = "customers"
     const val MY_SHOP = "my_shop"
 }
 
@@ -66,6 +70,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val currentUser by vm.currentUser.collectAsState()
+    val isSeller by vm.isSellerRole.collectAsState()
     val branches by vm.branches.collectAsState()
     val selectedBranchId by vm.selectedBranchId.collectAsState()
     val isBranchLocked by vm.isBranchLocked.collectAsState()
@@ -76,6 +81,10 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     var showPinDialog by remember { mutableStateOf(false) }
 
     fun requestPin(action: () -> Unit) {
+        if (isSeller) {
+            vm.showMessage("Restricted to Admin / Owner accounts.")
+            return
+        }
         if (isPinUnlocked) {
             action()
         } else {
@@ -110,48 +119,70 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route?.substringBefore("?") ?: startRoute
 
-    val bottomItems = remember {
-        listOf(
-            NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Dashboard),
-            NavEntry(Routes.READY_STOCK, "Ready", Icons.Default.Inventory2),
-            NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
-            NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
-            NavEntry(Routes.DEALERS_LEDGER, "Dealers", Icons.Default.AccountBalance)
-        )
+    // Seller sees ONLY daily operations: Home, Buy, Sell, Stock
+    val bottomItems = remember(isSeller) {
+        if (isSeller) {
+            listOf(
+                NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Home),
+                NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
+                NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
+                NavEntry(Routes.READY_STOCK, "Stock", Icons.Default.Inventory2)
+            )
+        } else {
+            listOf(
+                NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Home),
+                NavEntry(Routes.REPORTS, "Reports", Icons.Default.Analytics),
+                NavEntry(Routes.READY_STOCK, "Stock", Icons.Default.Inventory2),
+                NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
+                NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale)
+            )
+        }
     }
 
-    val drawerSections = remember {
-        listOf(
-            "Analytics & Storefront" to listOf(
-                NavEntry(Routes.DASHBOARD, "Dashboard & Reports", Icons.Default.Dashboard),
-                NavEntry(Routes.MY_SHOP, "My Shop & Branches", Icons.Default.Store)
-            ),
-            "Purchasing & Intake" to listOf(
-                NavEntry(Routes.BUY_PHONE, "Buy Phone (Customer)", Icons.Default.AddShoppingCart),
-                NavEntry(Routes.DEALER_BUY, "Dealer Buy (Bulk B2B)", Icons.Default.LocalShipping)
-            ),
-            "Pricing & Diagnostics" to listOf(
-                NavEntry(Routes.BUYBACK_CALC, "Buyback Calculator", Icons.Default.Calculate),
-                NavEntry(Routes.DIAGNOSTICS, "Phone Check (Diagnostics)", Icons.Default.FactCheck)
-            ),
-            "Stock & Grading" to listOf(
-                NavEntry(Routes.READY_STOCK, "Ready to Sell & Share", Icons.Default.Inventory2),
-                NavEntry(Routes.OVERALL_STOCK, "Overall Stock & Transfer", Icons.Default.Smartphone),
-                NavEntry(Routes.DEALER_GRADING, "Dealer Phone Grading", Icons.Default.Grade),
-                NavEntry(Routes.STOCK_AUDIT, "Stock Audit (IMEI Scan)", Icons.Default.QrCodeScanner)
-            ),
-            "Sales & Billing" to listOf(
-                NavEntry(Routes.SELL_PHONE, "Sell Phone & Invoice", Icons.Default.PointOfSale),
-                NavEntry(Routes.SIM_SALE, "SIM Sale", Icons.Default.SimCard),
-                NavEntry(Routes.SALES_HISTORY, "Sales History", Icons.Default.History)
-            ),
-            "Accounting & Compliance" to listOf(
-                NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance),
-                NavEntry(Routes.DUES, "Dues Management", Icons.Default.AccountBalanceWallet),
-                NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build),
-                NavEntry(Routes.KYC_MANAGEMENT, "KYC Management", Icons.Default.Badge)
+    val drawerSections = remember(isSeller) {
+        if (isSeller) {
+            listOf(
+                "Daily Operations" to listOf(
+                    NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Home),
+                    NavEntry(Routes.BUY_PHONE, "Buy Mobile", Icons.Default.AddShoppingCart),
+                    NavEntry(Routes.SELL_PHONE, "Sell Mobile", Icons.Default.PointOfSale),
+                    NavEntry(Routes.READY_STOCK, "View Stock", Icons.Default.Inventory2),
+                    NavEntry(Routes.SALES_HISTORY, "Print / Generate Invoice", Icons.Default.ReceiptLong)
+                )
             )
-        )
+        } else {
+            listOf(
+                "Workspace & Reports" to listOf(
+                    NavEntry(Routes.DASHBOARD, "Dashboard", Icons.Default.Home),
+                    NavEntry(Routes.REPORTS, "Reports & Analytics", Icons.Default.Analytics),
+                    NavEntry(Routes.CUSTOMERS, "Customer Directory", Icons.Default.People),
+                    NavEntry(Routes.MY_SHOP, "My Shop, Backup & Plan", Icons.Default.Store)
+                ),
+                "Purchasing & Diagnostics" to listOf(
+                    NavEntry(Routes.BUY_PHONE, "Buy Phone (1-Min Flow)", Icons.Default.AddShoppingCart),
+                    NavEntry(Routes.DEALER_BUY, "Dealer Buy (Bulk B2B)", Icons.Default.LocalShipping),
+                    NavEntry(Routes.BUYBACK_CALC, "Buyback Calculator", Icons.Default.Calculate),
+                    NavEntry(Routes.DIAGNOSTICS, "Phone Check (Diagnostics)", Icons.Default.FactCheck)
+                ),
+                "Stock & Grading" to listOf(
+                    NavEntry(Routes.READY_STOCK, "Ready to Sell & Share", Icons.Default.Inventory2),
+                    NavEntry(Routes.OVERALL_STOCK, "Overall Stock & Min Price", Icons.Default.Smartphone),
+                    NavEntry(Routes.DEALER_GRADING, "Dealer Phone Grading", Icons.Default.Grade),
+                    NavEntry(Routes.STOCK_AUDIT, "Stock Audit (IMEI Scan)", Icons.Default.QrCodeScanner)
+                ),
+                "Sales & Billing" to listOf(
+                    NavEntry(Routes.SELL_PHONE, "Sell Phone & Invoice", Icons.Default.PointOfSale),
+                    NavEntry(Routes.SIM_SALE, "SIM Sales Register", Icons.Default.SimCard),
+                    NavEntry(Routes.SALES_HISTORY, "Sales & Invoices", Icons.Default.History)
+                ),
+                "Accounting & Compliance" to listOf(
+                    NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance),
+                    NavEntry(Routes.DUES, "Dues Management", Icons.Default.AccountBalanceWallet),
+                    NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build),
+                    NavEntry(Routes.KYC_MANAGEMENT, "KYC Register", Icons.Default.Badge)
+                )
+            )
+        }
     }
 
     fun navigateTo(route: String) {
@@ -165,9 +196,11 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
         Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
             Box(Modifier.padding(padding)) {
                 LoginScreen(
-                    onLogin = { email, pass, onSuccess, onError ->
-                        vm.login(email, pass, onSuccess, onError)
-                    },
+                    onLogin = { email, pass, onSuccess, onError -> vm.login(email, pass, onSuccess, onError) },
+                    onRegister = { n, e, p, pw, onSuccess, onError -> vm.register(n, e, p, pw, onSuccess, onError) },
+                    onForgotPassword = { vm.sendPasswordReset(it) },
+                    onSendOtp = { ph, act, onSent, onAuto, onErr -> vm.sendMobileOtp(ph, act, onSent, onAuto, onErr) },
+                    onVerifyOtp = { ph, otp, onSuccess, onErr -> vm.verifyMobileOtp(ph, otp, onSuccess, onErr) },
                     onDemoRolePick = { vm.switchDemoRole(it) },
                     onAuthenticated = {
                         navController.navigate(Routes.DASHBOARD) {
@@ -192,7 +225,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Text("MobiCart", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
                         Text(
-                            currentUser?.name ?: "",
+                            "${currentUser?.name ?: ""} (${currentUser?.role ?: ""})",
                             style = MaterialTheme.typography.bodySmall,
                             color = MobiColors.TextMuted
                         )
@@ -221,6 +254,18 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                             )
                         }
                     }
+
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    NavigationDrawerItem(
+                        label = { Text("Sign Out") },
+                        icon = { Icon(Icons.Default.Logout, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            vm.logout()
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
                 }
             }
         }
@@ -243,17 +288,23 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         }
                     },
                     actions = {
-                        IconButton(onClick = {
-                            if (isPinUnlocked) vm.lockPin() else requestPin {}
-                        }) {
-                            Icon(
-                                if (isPinUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                                contentDescription = "Staff PIN",
-                                tint = if (isPinUnlocked) MobiColors.EmeraldSuccess else MobiColors.TextMuted
-                            )
-                        }
-                        IconButton(onClick = { navigateTo(Routes.MY_SHOP) }) {
-                            Icon(Icons.Default.Settings, contentDescription = "My Shop")
+                        if (!isSeller) {
+                            IconButton(onClick = {
+                                if (isPinUnlocked) vm.lockPin() else requestPin {}
+                            }) {
+                                Icon(
+                                    if (isPinUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                    contentDescription = "Staff PIN",
+                                    tint = if (isPinUnlocked) MobiColors.EmeraldSuccess else MobiColors.TextMuted
+                                )
+                            }
+                            IconButton(onClick = { navigateTo(Routes.MY_SHOP) }) {
+                                Icon(Icons.Default.Settings, contentDescription = "My Shop")
+                            }
+                        } else {
+                            IconButton(onClick = { vm.logout() }) {
+                                Icon(Icons.Default.Logout, contentDescription = "Sign Out")
+                            }
                         }
                     }
                 )
@@ -277,10 +328,15 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 modifier = Modifier.padding(innerPadding)
             ) {
                 composable(Routes.DASHBOARD) {
-                    DashboardScreen(vm = vm, onNavigate = ::navigateTo, onRequestPin = ::requestPin)
+                    DashboardScreen(vm = vm, onNavigate = ::navigateTo)
+                }
+                composable(Routes.REPORTS) {
+                    ReportsScreen(vm = vm, onNavigate = ::navigateTo, onRequestPin = ::requestPin)
                 }
                 composable(Routes.BUY_PHONE) {
-                    BuyPhoneScreen(vm = vm, onPurchased = { navigateTo(Routes.OVERALL_STOCK) })
+                    BuyPhoneScreen(vm = vm, onPurchased = {
+                        navigateTo(if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK)
+                    })
                 }
                 composable(Routes.DEALER_BUY) {
                     DealerBuyScreen(vm = vm, onCompleted = { navigateTo(Routes.OVERALL_STOCK) })
@@ -294,8 +350,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 composable(Routes.READY_STOCK) {
                     ReadyStockScreen(
                         vm = vm,
-                        onSellDevice = { dev -> navigateTo("${Routes.SELL_PHONE}?deviceId=${dev.id}") },
-                        onRequestPin = ::requestPin
+                        onSellDevice = { dev -> navigateTo("${Routes.SELL_PHONE}?deviceId=${dev.id}") }
                     )
                 }
                 composable(Routes.OVERALL_STOCK) {
@@ -339,13 +394,14 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 composable(Routes.KYC_MANAGEMENT) {
                     KycManagementScreen(vm = vm)
                 }
+                composable(Routes.CUSTOMERS) {
+                    CustomerDirectoryScreen(vm = vm)
+                }
                 composable(Routes.MY_SHOP) {
                     MyShopAndBranchesScreen(
                         vm = vm,
                         onRequestPin = ::requestPin,
-                        onLogout = {
-                            vm.logout()
-                        }
+                        onLogout = { vm.logout() }
                     )
                 }
             }

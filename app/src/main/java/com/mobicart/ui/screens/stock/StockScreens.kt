@@ -23,32 +23,39 @@ import com.mobicart.ui.components.*
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
 import com.mobicart.util.DocumentExporter
+import com.mobicart.util.ExcelXlsxExporter
 import com.mobicart.util.Formatters
 
 @Composable
 fun ReadyStockScreen(
     vm: MobiCartViewModel,
-    onSellDevice: (PhoneDevice) -> Unit,
-    onRequestPin: (() -> Unit) -> Unit
+    onSellDevice: (PhoneDevice) -> Unit
 ) {
-    val readyDevices by vm.readyToSellDevices.collectAsState()
+    val devices by vm.devices.collectAsState()
     val branches by vm.branches.collectAsState()
     val shopConfig by vm.shopConfig.collectAsState()
+    val isSeller by vm.isSellerRole.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
     val context = LocalContext.current
 
     var search by remember { mutableStateOf("") }
-    var selectedBrand by remember { mutableStateOf("All") }
+    var selectedGrade by remember { mutableStateOf("All") }
+    var readyFilter by remember { mutableStateOf("Ready") } // "Ready", "Not Ready", "All"
     var showShareDialog by remember { mutableStateOf(false) }
-    var includeCostInShare by remember { mutableStateOf(false) }
 
-    val filtered = remember(readyDevices, search, selectedBrand) {
-        readyDevices.filter { d ->
-            val matchBrand = selectedBrand == "All" || d.brand.equals(selectedBrand, ignoreCase = true)
+    val activeStock = remember(devices) { devices.filter { it.status != DeviceStatus.SOLD } }
+    val filtered = remember(activeStock, search, selectedGrade, readyFilter) {
+        activeStock.filter { d ->
+            val matchReady = when (readyFilter) {
+                "Ready" -> d.readyStatusLabel() == "Ready"
+                "Not Ready" -> d.readyStatusLabel() == "Not Ready"
+                else -> true
+            }
+            val matchGrade = selectedGrade == "All" || d.grade == selectedGrade
             val matchSearch = search.isBlank() ||
                 d.displayTitle().contains(search, ignoreCase = true) ||
                 d.imei.contains(search)
-            matchBrand && matchSearch
+            matchReady && matchGrade && matchSearch
         }
     }
 
@@ -57,59 +64,60 @@ fun ReadyStockScreen(
             onDismissRequest = { showShareDialog = false },
             title = { Text("Share Ready Stock (${filtered.size} Units)", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Export clean catalog via PDF or WhatsApp text list.", style = MaterialTheme.typography.bodySmall)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = includeCostInShare,
-                            onCheckedChange = { checked ->
-                                if (checked && !isPinUnlocked) {
-                                    onRequestPin { includeCostInShare = true }
-                                } else {
-                                    includeCostInShare = checked
-                                }
-                            }
-                        )
-                        Text("Include Buying Cost (PIN Protected)", style = MaterialTheme.typography.bodySmall)
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Columns included: IMEI Number | Model Name | Storage | RAM | Selling Price",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MobiColors.TextMuted
+                    )
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     showShareDialog = false
-                    DocumentExporter.exportReadyStockCatalogPdf(
-                        context = context,
-                        devices = filtered,
-                        shop = shopConfig,
-                        includeBuyingPrice = includeCostInShare
-                    ).onSuccess { uri ->
-                        DocumentExporter.shareUri(context, uri, "application/pdf", "Share Ready Stock PDF")
-                    }.onFailure { vm.showMessage("PDF error: ${it.message}") }
-                }) { Text("PDF Catalog") }
+                    ExcelXlsxExporter.exportReadyStockXlsx(context, filtered)
+                        .onSuccess { uri ->
+                            DocumentExporter.shareUri(
+                                context,
+                                uri,
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "Share Stock Excel (.xlsx)"
+                            )
+                        }
+                        .onFailure { vm.showMessage("Excel export failed: ${it.message}") }
+                }) {
+                    Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Excel (.xlsx)")
+                }
             },
             dismissButton = {
                 OutlinedButton(onClick = {
                     showShareDialog = false
-                    val msg = DocumentExporter.buildReadyStockWhatsAppText(
-                        devices = filtered,
-                        shop = shopConfig,
-                        includeBuyingPrice = includeCostInShare
-                    )
-                    DocumentExporter.shareText(context, msg, "Share Ready Stock List")
-                }) { Text("WhatsApp Text") }
+                    DocumentExporter.exportReadyStockTablePdf(context, filtered, shopConfig)
+                        .onSuccess { uri ->
+                            DocumentExporter.shareUri(context, uri, "application/pdf", "Share Stock PDF")
+                        }
+                        .onFailure { vm.showMessage("PDF error: ${it.message}") }
+                }) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("PDF List")
+                }
             }
         )
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        // Header with Share Stock right beside Ready to Sell Stock
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text("Ready to Sell Stock", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("${filtered.size} cleared phones available", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                Text("${filtered.size} phones • Grade & Status view", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
             }
             FilledTonalButton(onClick = { showShareDialog = true }) {
                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -129,14 +137,14 @@ fun ReadyStockScreen(
         )
         Spacer(Modifier.height(8.dp))
 
-        val brands = listOf("All") + readyDevices.map { it.brand }.distinct()
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(brands) { b ->
-                FilterChip(
-                    selected = selectedBrand == b,
-                    onClick = { selectedBrand = b },
-                    label = { Text(b) }
-                )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(listOf("Ready", "Not Ready", "All")) { st ->
+                FilterChip(selected = readyFilter == st, onClick = { readyFilter = st }, label = { Text(st) })
+            }
+            items(listOf("All") + DeviceGrade.ALL) { gr ->
+                if (gr != "All") {
+                    FilterChip(selected = selectedGrade == gr, onClick = { selectedGrade = if (selectedGrade == gr) "All" else gr }, label = { Text(gr) })
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -151,10 +159,13 @@ fun ReadyStockScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(dev.displayTitle(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            GradeBadge(dev.grade)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StatusBadge(dev.readyStatusLabel())
+                                GradeBadge(dev.grade)
+                            }
                         }
                         Text(
-                            "IMEI: ${dev.imei} • ${dev.color} • ${branches.firstOrNull { it.id == dev.branchId }?.name ?: dev.branchId}",
+                            "IMEI: ${dev.imei} • ${dev.ram}/${dev.storage} • ${branches.firstOrNull { it.id == dev.branchId }?.name ?: dev.branchId}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MobiColors.TextMuted
                         )
@@ -164,21 +175,20 @@ fun ReadyStockScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text("Sell Price: ${Formatters.currency(dev.targetSellPrice)}", fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Cost: ", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
-                                    PinProtectedAmount(
-                                        amount = dev.totalCost(),
-                                        isUnlocked = isPinUnlocked,
-                                        onRequestUnlock = { onRequestPin {} },
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
+                                Text("Sell: ${Formatters.currency(dev.targetSellPrice)}", fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
+                                if (dev.minSellingPrice > 0) {
+                                    Text("Min Price: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning)
+                                }
+                                if (!isSeller && isPinUnlocked) {
+                                    Text("Unit Cost (incl. repair): ${Formatters.currency(dev.totalCost())}", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                                 }
                             }
-                            Button(onClick = { onSellDevice(dev) }) {
-                                Icon(Icons.Default.PointOfSale, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Sell")
+                            if (dev.status == DeviceStatus.IN_STOCK || dev.status == DeviceStatus.RESERVED) {
+                                Button(onClick = { onSellDevice(dev) }) {
+                                    Icon(Icons.Default.PointOfSale, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Sell")
+                                }
                             }
                         }
                     }
@@ -196,6 +206,7 @@ fun OverallStockScreen(
     val devices by vm.devices.collectAsState()
     val branches by vm.branches.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
+    val isSeller by vm.isSellerRole.collectAsState()
 
     var search by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("All") }
@@ -215,10 +226,11 @@ fun OverallStockScreen(
         }
     }
 
-    // Device Detail & Edit Dialog
     activeDevice?.let { dev ->
         var editRepairText by remember(dev.id) { mutableStateOf(dev.repairCost.toLong().toString()) }
         var editBuyText by remember(dev.id) { mutableStateOf(dev.buyPrice.toLong().toString()) }
+        var editSellText by remember(dev.id) { mutableStateOf(dev.targetSellPrice.toLong().toString()) }
+        var editMinPriceText by remember(dev.id) { mutableStateOf(dev.minSellingPrice.toLong().toString()) }
         var editStatus by remember(dev.id) { mutableStateOf(dev.status) }
         var editGrade by remember(dev.id) { mutableStateOf(dev.grade) }
 
@@ -233,32 +245,47 @@ fun OverallStockScreen(
                     Text("IMEI: ${dev.imei}", style = MaterialTheme.typography.bodySmall)
                     Text("Branch: ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall)
                     Text("Source: ${dev.sourceType} (${dev.dealerName.ifBlank { dev.customerName }})", style = MaterialTheme.typography.bodySmall)
-                    Text("Diagnostics: ${if (dev.diagnosticPassed) "Passed" else "Pending"} (${dev.diagnosticReport.passedCount()}/13)", style = MaterialTheme.typography.bodySmall)
 
                     DropdownField("Status", editStatus, DeviceStatus.ALL, { editStatus = it })
                     DropdownField("Grade", editGrade, DeviceGrade.ALL, { editGrade = it })
 
                     OutlinedTextField(
-                        value = editRepairText,
-                        onValueChange = { editRepairText = it.filter { c -> c.isDigit() } },
-                        label = { Text("Repair / Refurb Cost (₹)") },
+                        value = editSellText,
+                        onValueChange = { editSellText = it.filter { c -> c.isDigit() } },
+                        label = { Text("Target Selling Price (₹)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (isPinUnlocked) {
+                    if (!isSeller) {
                         OutlinedTextField(
-                            value = editBuyText,
-                            onValueChange = { editBuyText = it.filter { c -> c.isDigit() } },
-                            label = { Text("Buy Price (₹) [Unlocked]") },
+                            value = editMinPriceText,
+                            onValueChange = { editMinPriceText = it.filter { c -> c.isDigit() } },
+                            label = { Text("Admin Minimum Selling Price (₹)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                    } else {
-                        TextButton(onClick = { onRequestPin {} }) {
-                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Unlock PIN to edit Buy Price or Delete")
+                        OutlinedTextField(
+                            value = editRepairText,
+                            onValueChange = { editRepairText = it.filter { c -> c.isDigit() } },
+                            label = { Text("Repair Cost (Added to Unit Cost ₹)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (isPinUnlocked) {
+                            OutlinedTextField(
+                                value = editBuyText,
+                                onValueChange = { editBuyText = it.filter { c -> c.isDigit() } },
+                                label = { Text("Buy Price (₹) [Unlocked]") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            TextButton(onClick = { onRequestPin {} }) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Unlock PIN to edit Buy Price or Delete")
+                            }
                         }
                     }
 
@@ -274,7 +301,7 @@ fun OverallStockScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("Transfer")
                         }
-                        if (isPinUnlocked) {
+                        if (!isSeller && isPinUnlocked) {
                             OutlinedButton(
                                 onClick = {
                                     vm.deleteDevice(dev.id)
@@ -293,21 +320,20 @@ fun OverallStockScreen(
                     val updated = dev.copy(
                         status = editStatus,
                         grade = editGrade,
-                        repairCost = editRepairText.toDoubleOrNull() ?: dev.repairCost,
-                        buyPrice = if (isPinUnlocked) (editBuyText.toDoubleOrNull() ?: dev.buyPrice) else dev.buyPrice,
+                        targetSellPrice = editSellText.toDoubleOrNull() ?: dev.targetSellPrice,
+                        minSellingPrice = if (!isSeller) (editMinPriceText.toDoubleOrNull() ?: dev.minSellingPrice) else dev.minSellingPrice,
+                        repairCost = if (!isSeller) (editRepairText.toDoubleOrNull() ?: dev.repairCost) else dev.repairCost,
+                        buyPrice = if (!isSeller && isPinUnlocked) (editBuyText.toDoubleOrNull() ?: dev.buyPrice) else dev.buyPrice,
                         readyToSell = editStatus == DeviceStatus.IN_STOCK && dev.diagnosticPassed
                     )
                     vm.updateDevice(updated)
                     activeDevice = null
                 }) { Text("Save") }
             },
-            dismissButton = {
-                TextButton(onClick = { activeDevice = null }) { Text("Close") }
-            }
+            dismissButton = { TextButton(onClick = { activeDevice = null }) { Text("Close") } }
         )
     }
 
-    // Inter-Branch Transfer Dialog
     transferDevice?.let { dev ->
         val otherBranches = branches.filter { it.id != dev.branchId }
         var targetBranch by remember(dev.id) { mutableStateOf(otherBranches.firstOrNull()) }
@@ -347,9 +373,7 @@ fun OverallStockScreen(
                     }
                 ) { Text("Confirm Transfer") }
             },
-            dismissButton = {
-                TextButton(onClick = { transferDevice = null }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { transferDevice = null }) { Text("Cancel") } }
         )
     }
 
@@ -396,26 +420,23 @@ fun OverallStockScreen(
                                 GradeBadge(dev.grade)
                             }
                         }
-                        Text(
-                            "IMEI: ${dev.imei} • ${vm.branchName(dev.branchId)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MobiColors.TextMuted
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Buy: ", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
-                                PinProtectedAmount(
-                                    amount = dev.totalCost(),
-                                    isUnlocked = isPinUnlocked,
-                                    onRequestUnlock = { onRequestPin {} },
-                                    style = MaterialTheme.typography.labelSmall
-                                )
+                        Text("IMEI: ${dev.imei} • ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            if (!isSeller) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Unit Cost: ", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                                    PinProtectedAmount(
+                                        amount = dev.totalCost(),
+                                        isUnlocked = isPinUnlocked,
+                                        onRequestUnlock = { onRequestPin {} },
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            } else {
+                                Text("Min: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning)
                             }
                             Text(
-                                "Target: ${Formatters.currency(dev.targetSellPrice)}",
+                                "Sell: ${Formatters.currency(dev.targetSellPrice)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MobiColors.IndigoPrimary
@@ -445,10 +466,7 @@ fun DealerGradingScreen(vm: MobiCartViewModel) {
                 var repairText by remember(dev.id) { mutableStateOf(dev.repairCost.toLong().toString()) }
                 ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {
                                 Text(dev.displayTitle(), fontWeight = FontWeight.Bold)
                                 Text("Dealer: ${dev.dealerName} • IMEI ${dev.imei.takeLast(6)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
@@ -478,9 +496,7 @@ fun DealerGradingScreen(vm: MobiCartViewModel) {
                                     dev.copy(repairCost = cost, status = DeviceStatus.IN_STOCK, readyToSell = true, diagnosticPassed = true),
                                     "Graded & marked Ready to Sell"
                                 )
-                            }) {
-                                Text("Mark Ready")
-                            }
+                            }) { Text("Mark Ready") }
                         }
                     }
                 }

@@ -230,10 +230,11 @@ class DemoDatabaseHelper private constructor(context: Context) :
 
         // 3. USERS
         val users = listOf(
-            StaffUser("user-owner", "Aarav Sharma (Owner)", "owner@mobicart.in", UserRole.OWNER, "ALL", "approved", "1234"),
-            StaffUser("user-admin-kora", "Neha Verma (Branch Admin)", "neha@mobicart.in", UserRole.ADMIN, b1.id, "approved", "1234"),
-            StaffUser("user-staff-indi", "Rohan Das (Store Staff)", "rohan@mobicart.in", UserRole.STAFF, b2.id, "approved", "1234"),
-            StaffUser("user-staff-jaya", "Kiran Rao (Store Staff)", "kiran@mobicart.in", UserRole.STAFF, b3.id, "approved", "1234")
+            StaffUser("user-super", "Vikramaditya (Super Admin)", "superadmin@mobicart.in", "+91 98450 00001", UserRole.SUPER_ADMIN, "ALL", "approved", "1234"),
+            StaffUser("user-owner", "Aarav Sharma (Owner)", "owner@mobicart.in", "+91 98450 22334", UserRole.OWNER, "ALL", "approved", "1234"),
+            StaffUser("user-admin-kora", "Neha Verma (Branch Admin)", "neha@mobicart.in", "+91 98450 22335", UserRole.ADMIN, b1.id, "approved", "1234"),
+            StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", "+91 98450 55667", UserRole.STAFF, b2.id, "approved", "1234"),
+            StaffUser("user-staff-jaya", "Kiran Rao (Seller)", "kiran@mobicart.in", "+91 98450 88990", UserRole.STAFF, b3.id, "approved", "1234")
         )
         users.forEach { put(Collections.USERS, it.id, it) }
 
@@ -292,6 +293,8 @@ class DemoDatabaseHelper private constructor(context: Context) :
             buyPrice = 67000.0,
             repairCost = 0.0,
             targetSellPrice = 81500.0,
+            minSellingPrice = 76000.0,
+            warrantyDays = 7,
             paymentMode = PaymentMode.UPI,
             paymentStatus = PaymentStatus.PAID,
             paidAmount = 67000.0,
@@ -320,6 +323,8 @@ class DemoDatabaseHelper private constructor(context: Context) :
             buyPrice = 64000.0,
             repairCost = 1200.0,
             targetSellPrice = 78000.0,
+            minSellingPrice = 72000.0,
+            warrantyDays = 7,
             paymentMode = PaymentMode.BANK,
             paymentStatus = PaymentStatus.PARTIAL,
             paidAmount = 50000.0,
@@ -348,6 +353,8 @@ class DemoDatabaseHelper private constructor(context: Context) :
             buyPrice = 37500.0,
             repairCost = 500.0,
             targetSellPrice = 46500.0,
+            minSellingPrice = 43000.0,
+            warrantyDays = 7,
             purchasedAt = now - 4 * oneDay,
             diagnosticPassed = true,
             diagnosticReport = DiagnosticReport(batteryHealthPercent = 95, technicianName = "Rohan")
@@ -406,6 +413,8 @@ class DemoDatabaseHelper private constructor(context: Context) :
             buyPrice = 30500.0,
             repairCost = 800.0,
             targetSellPrice = 39500.0,
+            minSellingPrice = 36000.0,
+            warrantyDays = 7,
             purchasedAt = now - 5 * oneDay,
             diagnosticPassed = true,
             diagnosticReport = DiagnosticReport(batteryHealthPercent = 88, technicianName = "Kiran")
@@ -549,7 +558,10 @@ class DemoDatabaseHelper private constructor(context: Context) :
                 costBasis = 44500.0,
                 profit = 9500.0,
                 paidAmount = 54000.0,
+                upiAmount = 54000.0,
                 dueAmount = 0.0,
+                warrantyDays = 7,
+                gstNumber = shopConfig.gstin,
                 paymentMode = PaymentMode.UPI,
                 paymentStatus = PaymentStatus.PAID,
                 timestamp = now - 2 * oneHour
@@ -569,7 +581,10 @@ class DemoDatabaseHelper private constructor(context: Context) :
                 costBasis = 27500.0,
                 profit = 7500.0,
                 paidAmount = 25000.0,
+                cashAmount = 25000.0,
                 dueAmount = 10000.0,
+                warrantyDays = 7,
+                gstNumber = shopConfig.gstin,
                 dueDate = now + 5 * oneDay,
                 paymentMode = PaymentMode.CASH,
                 paymentStatus = PaymentStatus.PARTIAL,

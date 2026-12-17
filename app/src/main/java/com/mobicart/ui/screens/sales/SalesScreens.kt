@@ -36,6 +36,7 @@ fun SellPhoneScreen(
     val branches by vm.branches.collectAsState()
     val shopConfig by vm.shopConfig.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
+    val isSeller by vm.isSellerRole.collectAsState()
 
     val sellable = remember(devices) {
         devices.filter { it.status == DeviceStatus.IN_STOCK || it.status == DeviceStatus.RESERVED }
@@ -55,8 +56,14 @@ fun SellPhoneScreen(
         mutableStateOf(selectedDevice?.targetSellPrice?.takeIf { it > 0 }?.toLong()?.toString() ?: "")
     }
     var discountText by remember { mutableStateOf("0") }
+    var warrantyDaysText by remember(selectedDeviceId, shopConfig) {
+        mutableStateOf((selectedDevice?.warrantyDays ?: shopConfig.defaultWarrantyDays).toString())
+    }
+    var gstText by remember(shopConfig) { mutableStateOf(shopConfig.gstin) }
+
     var paymentMode by remember { mutableStateOf(PaymentMode.UPI) }
-    var paymentStatus by remember { mutableStateOf(PaymentStatus.PAID) }
+    var cashSplitText by remember { mutableStateOf("") }
+    var upiSplitText by remember { mutableStateOf("") }
     var paidNowText by remember { mutableStateOf("") }
     var dueDaysText by remember { mutableStateOf("7") }
     var showScanner by remember { mutableStateOf(false) }
@@ -80,40 +87,72 @@ fun SellPhoneScreen(
     }
 
     completedSale?.let { (txn, dev) ->
+        val branch = branches.firstOrNull { it.id == txn.branchId }
         AlertDialog(
             onDismissRequest = { completedSale = null },
             icon = { Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MobiColors.EmeraldSuccess) },
             title = { Text("Sale Complete!", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Invoice: ${txn.invoiceNumber}", fontWeight = FontWeight.SemiBold)
-                    Text("Device: ${txn.itemTitle}")
-                    Text("Customer: ${txn.partyName}")
-                    Text("Net Amount: ${Formatters.currency(txn.amount)}")
-                    if (isPinUnlocked) {
+                    Text("Device: ${txn.itemTitle} (${dev.ram}/${dev.storage})")
+                    Text("Customer: ${txn.partyName} (${txn.partyPhone})")
+                    Text("Selling Price: ${Formatters.currency(txn.amount)} | Warranty: ${txn.warrantyDays} days")
+                    if (!isSeller && isPinUnlocked) {
                         Text("Net Profit: ${Formatters.currency(txn.profit)}", color = MobiColors.EmeraldSuccess, fontWeight = FontWeight.Bold)
+                    }
+                    HorizontalDivider()
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, branch, isThermal80mm = true)
+                                    .onSuccess { uri -> DocumentExporter.printPdfUri(context, uri, "Invoice_${txn.invoiceNumber}_80mm") }
+                            }
+                        ) { Text("Print 80mm") }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, branch, isThermal80mm = false)
+                                    .onSuccess { uri -> DocumentExporter.printPdfUri(context, uri, "Invoice_${txn.invoiceNumber}_A4") }
+                            }
+                        ) { Text("Print A4") }
+                    }
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, branch, isThermal80mm = false)
+                                .onSuccess { uri -> DocumentExporter.shareUri(context, uri, "application/pdf", "Share Invoice ${txn.invoiceNumber}") }
+                        }
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share Invoice PDF")
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val text = DocumentExporter.buildSaleBillWhatsAppText(txn, dev, shopConfig)
+                            DocumentExporter.shareText(context, text, "Share Bill on WhatsApp")
+                        }
+                    ) {
+                        Text("Share Bill on WhatsApp")
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val branch = branches.firstOrNull { it.id == txn.branchId }
-                    DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, branch)
-                        .onSuccess { uri ->
-                            DocumentExporter.shareUri(context, uri, "application/pdf", "Share Invoice ${txn.invoiceNumber}")
-                        }
-                        .onFailure { vm.showMessage("Invoice error: ${it.message}") }
-                }) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share PDF Invoice")
-                }
-            },
-            dismissButton = {
                 TextButton(onClick = { completedSale = null }) { Text("Done") }
             }
         )
     }
+
+    val sellPrice = sellPriceText.toDoubleOrNull() ?: 0.0
+    val discount = discountText.toDoubleOrNull() ?: 0.0
+    val netSale = (sellPrice - discount).coerceAtLeast(0.0)
+    val belowMinForSeller = selectedDevice != null &&
+        isSeller &&
+        selectedDevice.minSellingPrice > 0.0 &&
+        netSale < selectedDevice.minSellingPrice
 
     Column(
         modifier = Modifier
@@ -127,7 +166,7 @@ fun SellPhoneScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Sell Phone & Invoice", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Sell Mobile & Invoice", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             FilledTonalButton(onClick = { showScanner = true }) {
                 Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
@@ -151,44 +190,40 @@ fun SellPhoneScreen(
         )
 
         selectedDevice?.let { dev ->
-            val sellPrice = sellPriceText.toDoubleOrNull() ?: 0.0
-            val discount = discountText.toDoubleOrNull() ?: 0.0
-            val netSale = (sellPrice - discount).coerceAtLeast(0.0)
             val estProfit = netSale - dev.totalCost()
-
             ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(dev.displayTitle(), fontWeight = FontWeight.Bold)
                         GradeBadge(dev.grade)
                     }
-                    Text("IMEI: ${dev.imei} • ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Cost Basis: ", style = MaterialTheme.typography.bodySmall)
-                            PinProtectedAmount(
-                                amount = dev.totalCost(),
-                                isUnlocked = isPinUnlocked,
-                                onRequestUnlock = { onRequestPin {} },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MobiColors.IndigoPrimary
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Net Profit: ", style = MaterialTheme.typography.bodySmall)
-                            PinProtectedAmount(
-                                amount = estProfit,
-                                isUnlocked = isPinUnlocked,
-                                onRequestUnlock = { onRequestPin {} },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (estProfit >= 0) MobiColors.EmeraldSuccess else MobiColors.RoseDanger
-                            )
+                    Text("IMEI: ${dev.imei} • ${dev.ram}/${dev.storage}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                    if (dev.minSellingPrice > 0) {
+                        Text("Admin Minimum Price: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning, fontWeight = FontWeight.Bold)
+                    }
+                    // Hide cost & profit completely from Sellers
+                    if (!isSeller) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Cost Basis: ", style = MaterialTheme.typography.bodySmall)
+                                PinProtectedAmount(
+                                    amount = dev.totalCost(),
+                                    isUnlocked = isPinUnlocked,
+                                    onRequestUnlock = { onRequestPin {} },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MobiColors.IndigoPrimary
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Net Profit: ", style = MaterialTheme.typography.bodySmall)
+                                PinProtectedAmount(
+                                    amount = estProfit,
+                                    isUnlocked = isPinUnlocked,
+                                    onRequestUnlock = { onRequestPin {} },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (estProfit >= 0) MobiColors.EmeraldSuccess else MobiColors.RoseDanger
+                                )
+                            }
                         }
                     }
                 }
@@ -197,7 +232,7 @@ fun SellPhoneScreen(
 
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Buyer & Billing Details", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Customer, Pricing & Payment", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = { customerName = it },
@@ -208,7 +243,7 @@ fun SellPhoneScreen(
                 OutlinedTextField(
                     value = customerPhone,
                     onValueChange = { customerPhone = it },
-                    label = { Text("Customer Phone *") },
+                    label = { Text("Mobile Number *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -218,6 +253,7 @@ fun SellPhoneScreen(
                         value = sellPriceText,
                         onValueChange = { sellPriceText = it.filter { c -> c.isDigit() || c == '.' } },
                         label = { Text("Selling Price (₹) *") },
+                        isError = belowMinForSeller,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -231,58 +267,112 @@ fun SellPhoneScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DropdownField("Pay Mode", paymentMode, PaymentMode.ALL, { paymentMode = it }, Modifier.weight(1f))
-                    DropdownField("Status", paymentStatus, PaymentStatus.ALL, { paymentStatus = it }, Modifier.weight(1f))
+                if (belowMinForSeller) {
+                    Text(
+                        "Cannot sell below Admin Minimum Selling Price (₹${selectedDevice?.minSellingPrice?.toLong()}).",
+                        color = MobiColors.RoseDanger,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
-                if (paymentStatus == PaymentStatus.PARTIAL || paymentStatus == PaymentStatus.DUE) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (paymentStatus == PaymentStatus.PARTIAL) {
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = warrantyDaysText,
+                        onValueChange = { warrantyDaysText = it.filter { c -> c.isDigit() } },
+                        label = { Text("Warranty Days") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = gstText,
+                        onValueChange = { gstText = it },
+                        label = { Text("GST Number (Opt)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.3f)
+                    )
+                }
+
+                DropdownField("Payment Mode", paymentMode, PaymentMode.ALL, { paymentMode = it })
+
+                when (paymentMode) {
+                    PaymentMode.SPLIT -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = paidNowText,
-                                onValueChange = { paidNowText = it.filter { c -> c.isDigit() || c == '.' } },
-                                label = { Text("Paid Now (₹)") },
+                                value = cashSplitText,
+                                onValueChange = { cashSplitText = it.filter { c -> c.isDigit() || c == '.' } },
+                                label = { Text("Cash Amount (₹)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = upiSplitText,
+                                onValueChange = { upiSplitText = it.filter { c -> c.isDigit() || c == '.' } },
+                                label = { Text("UPI Amount (₹)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        OutlinedTextField(
-                            value = dueDaysText,
-                            onValueChange = { dueDaysText = it.filter { c -> c.isDigit() } },
-                            label = { Text("Due Days") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                    }
+                    PaymentMode.DUE -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = paidNowText,
+                                onValueChange = { paidNowText = it.filter { c -> c.isDigit() || c == '.' } },
+                                label = { Text("Advance Paid (₹)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = dueDaysText,
+                                onValueChange = { dueDaysText = it.filter { c -> c.isDigit() } },
+                                label = { Text("Due Days") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
         }
 
         Button(
-            enabled = selectedDevice != null,
+            enabled = selectedDevice != null && !belowMinForSeller,
             onClick = {
                 val dev = selectedDevice ?: return@Button
-                val sell = sellPriceText.toDoubleOrNull() ?: 0.0
-                val disc = discountText.toDoubleOrNull() ?: 0.0
-                if (customerName.isBlank() || sell <= 0.0) {
+                if (customerName.isBlank() || sellPrice <= 0.0) {
                     vm.showMessage("Enter customer name and selling price.")
                     return@Button
                 }
-                val net = (sell - disc).coerceAtLeast(0.0)
-                val paid = when (paymentStatus) {
-                    PaymentStatus.PAID -> net
-                    PaymentStatus.DUE -> 0.0
-                    else -> paidNowText.toDoubleOrNull() ?: 0.0
+                val cashAmt = when (paymentMode) {
+                    PaymentMode.CASH -> netSale
+                    PaymentMode.SPLIT -> cashSplitText.toDoubleOrNull() ?: 0.0
+                    else -> 0.0
+                }
+                val upiAmt = when (paymentMode) {
+                    PaymentMode.UPI -> netSale
+                    PaymentMode.SPLIT -> upiSplitText.toDoubleOrNull() ?: 0.0
+                    else -> 0.0
+                }
+                val paidNow = when (paymentMode) {
+                    PaymentMode.SPLIT -> (cashAmt + upiAmt)
+                    PaymentMode.DUE -> paidNowText.toDoubleOrNull() ?: 0.0
+                    else -> netSale
                 }
                 vm.sellDevice(
                     device = dev,
                     customerName = customerName,
                     customerPhone = customerPhone,
-                    sellingPrice = sell,
-                    discount = disc,
-                    paidAmount = paid,
+                    sellingPrice = sellPrice,
+                    discount = discount,
+                    paidAmount = paidNow,
+                    cashAmount = cashAmt,
+                    upiAmount = upiAmt,
                     paymentMode = paymentMode,
-                    dueDays = dueDaysText.toIntOrNull() ?: 7
+                    dueDays = dueDaysText.toIntOrNull() ?: 7,
+                    warrantyDays = warrantyDaysText.toIntOrNull() ?: shopConfig.defaultWarrantyDays,
+                    gstNumber = gstText
                 ) { txn ->
                     completedSale = txn to dev
                     customerName = ""
@@ -315,7 +405,7 @@ fun SimSaleScreen(vm: MobiCartViewModel) {
     var paymentMode by remember { mutableStateOf(PaymentMode.UPI) }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("SIM Sales & Activations", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("SIM Sales Register", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
 
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
@@ -362,7 +452,7 @@ fun SimSaleScreen(vm: MobiCartViewModel) {
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    DropdownField("Mode", paymentMode, PaymentMode.ALL, { paymentMode = it }, Modifier.weight(1f))
+                    DropdownField("Mode", paymentMode, listOf(PaymentMode.CASH, PaymentMode.UPI), { paymentMode = it }, Modifier.weight(1f))
                 }
                 Button(
                     onClick = {
@@ -435,13 +525,14 @@ fun SalesHistoryScreen(
     val branches by vm.branches.collectAsState()
     val shopConfig by vm.shopConfig.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
+    val isSeller by vm.isSellerRole.collectAsState()
 
     var search by remember { mutableStateOf("") }
-    var typeFilter by remember { mutableStateOf("All") }
+    var typeFilter by remember { mutableStateOf(if (isSeller) TransactionType.PHONE_SALE else "All") }
 
-    val filtered = remember(transactions, search, typeFilter) {
+    val filtered = remember(transactions, search, typeFilter, isSeller) {
         transactions.filter { t ->
-            val mt = typeFilter == "All" || t.type == typeFilter
+            val mt = if (isSeller) t.type == TransactionType.PHONE_SALE else (typeFilter == "All" || t.type == typeFilter)
             val mq = search.isBlank() ||
                 t.itemTitle.contains(search, ignoreCase = true) ||
                 t.partyName.contains(search, ignoreCase = true) ||
@@ -452,69 +543,67 @@ fun SalesHistoryScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Sales & Transaction History (${filtered.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            if (isSeller) "Print / Share Invoices (${filtered.size})" else "Sales & Transaction History (${filtered.size})",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("Search invoice #, IMEI, model, or party...") },
+            placeholder = { Text("Search invoice #, IMEI, model, or customer...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(listOf("All", TransactionType.PHONE_SALE, TransactionType.CUSTOMER_BUY, TransactionType.DEALER_BUY)) { tp ->
-                FilterChip(selected = typeFilter == tp, onClick = { typeFilter = tp }, label = { Text(tp) })
+        if (!isSeller) {
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("All", TransactionType.PHONE_SALE, TransactionType.CUSTOMER_BUY, TransactionType.DEALER_BUY)) { tp ->
+                    FilterChip(selected = typeFilter == tp, onClick = { typeFilter = tp }, label = { Text(tp) })
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(filtered, key = { it.id }) { txn ->
+                val dev = devices.firstOrNull { it.id == txn.deviceId }
+                val br = branches.firstOrNull { it.id == txn.branchId }
                 ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("${txn.invoiceNumber} • ${txn.type}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
                             Text(Formatters.dateTime(txn.timestamp), style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                         }
                         Text(txn.itemTitle, fontWeight = FontWeight.SemiBold)
-                        Text("${txn.partyName} • IMEI: ${txn.imei.ifBlank { "-" }} • ${vm.branchName(txn.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("Amount: ${Formatters.currency(txn.amount)} (${txn.paymentStatus})", fontWeight = FontWeight.Bold)
-                                if (txn.type == TransactionType.PHONE_SALE) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Profit: ", style = MaterialTheme.typography.labelSmall)
-                                        PinProtectedAmount(
-                                            amount = txn.profit,
-                                            isUnlocked = isPinUnlocked,
-                                            onRequestUnlock = { onRequestPin {} },
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                }
+                        Text("${txn.partyName} • IMEI: ${txn.imei.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        Text("Amount: ${Formatters.currency(txn.amount)} (${txn.paymentMode})", fontWeight = FontWeight.Bold)
+                        if (!isSeller && txn.type == TransactionType.PHONE_SALE) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Profit: ", style = MaterialTheme.typography.labelSmall)
+                                PinProtectedAmount(
+                                    amount = txn.profit,
+                                    isUnlocked = isPinUnlocked,
+                                    onRequestUnlock = { onRequestPin {} },
+                                    style = MaterialTheme.typography.labelSmall
+                                )
                             }
-                            if (txn.type == TransactionType.PHONE_SALE) {
+                        }
+                        if (txn.type == TransactionType.PHONE_SALE) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 TextButton(onClick = {
-                                    val dev = devices.firstOrNull { it.id == txn.deviceId }
-                                    val br = branches.firstOrNull { it.id == txn.branchId }
-                                    DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br)
-                                        .onSuccess { uri ->
-                                            DocumentExporter.shareUri(context, uri, "application/pdf", "Share Invoice ${txn.invoiceNumber}")
-                                        }
-                                }) {
-                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Invoice")
-                                }
+                                    DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = true)
+                                        .onSuccess { uri -> DocumentExporter.printPdfUri(context, uri, "Invoice_${txn.invoiceNumber}_80mm") }
+                                }) { Text("Print 80mm") }
+                                TextButton(onClick = {
+                                    DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = false)
+                                        .onSuccess { uri -> DocumentExporter.shareUri(context, uri, "application/pdf", "Share Invoice ${txn.invoiceNumber}") }
+                                }) { Text("Share PDF") }
+                                TextButton(onClick = {
+                                    DocumentExporter.shareText(context, DocumentExporter.buildSaleBillWhatsAppText(txn, dev, shopConfig), "WhatsApp Bill")
+                                }) { Text("WhatsApp") }
                             }
                         }
                     }

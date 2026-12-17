@@ -1,5 +1,7 @@
 package com.mobicart.ui.screens.purchasing
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,15 +20,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.mobicart.data.model.*
 import com.mobicart.ui.components.DropdownField
 import com.mobicart.ui.components.ImeiScannerDialog
+import com.mobicart.ui.components.SignaturePadDialog
+import com.mobicart.ui.components.createTempCameraPhotoUri
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
+import com.mobicart.util.DocumentExporter
 import kotlinx.coroutines.launch
 
 @Composable
@@ -34,12 +41,16 @@ fun BuyPhoneScreen(
     vm: MobiCartViewModel,
     onPurchased: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tacSpecs by vm.tacSpecs.collectAsState()
+    val shopConfig by vm.shopConfig.collectAsState()
     val buybackDraft by vm.buybackDraft.collectAsState()
     val buybackOffer by vm.buybackSuggestedOffer.collectAsState()
 
     var imei by remember { mutableStateOf("") }
+    var duplicateWarning by remember { mutableStateOf<String?>(null) }
+
     var brand by remember { mutableStateOf(buybackDraft?.brand ?: TacCatalog.brands.first()) }
     var model by remember { mutableStateOf(buybackDraft?.model ?: "") }
     var ram by remember { mutableStateOf(buybackDraft?.ram ?: "8 GB") }
@@ -65,6 +76,8 @@ fun BuyPhoneScreen(
     var paymentMode by remember { mutableStateOf(PaymentMode.UPI) }
     var paymentStatus by remember { mutableStateOf(PaymentStatus.PAID) }
     var paidAmountText by remember { mutableStateOf("") }
+    var cashSplitText by remember { mutableStateOf("") }
+    var upiSplitText by remember { mutableStateOf("") }
 
     var runDiagPassed by remember { mutableStateOf(true) }
     var batteryHealth by remember { mutableStateOf("90") }
@@ -72,12 +85,22 @@ fun BuyPhoneScreen(
 
     var devicePhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var kycPhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var signatureUrl by remember { mutableStateOf("") }
     var isCompressing by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
+    var showSignaturePad by remember { mutableStateOf(false) }
     var tacAutoFillMsg by remember { mutableStateOf<String?>(null) }
+
+    var pendingCameraTarget by remember { mutableStateOf("device") } // "device" or "kyc"
+    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var purchasedDeviceForShapath by remember { mutableStateOf<PhoneDevice?>(null) }
+    var shapathLang by remember { mutableStateOf(ShapathLanguage.BILINGUAL) }
 
     fun applyImeiLookup(scanned: String) {
         imei = scanned
+        val dup = vm.findActiveDuplicateByImei(scanned)
+        duplicateWarning = dup?.let { "Duplicate Stock Alert: ${it.displayTitle()} is already ${it.status}!" }
+
         val match = TacCatalog.lookupByImei(scanned, tacSpecs)
         if (match != null) {
             brand = match.brand
@@ -91,13 +114,55 @@ fun BuyPhoneScreen(
             if (targetSellText.isBlank() && match.typicalRetailPrice > 0) {
                 targetSellText = match.typicalRetailPrice.toLong().toString()
             }
-            tacAutoFillMsg = "TAC ${match.tac}: Auto-filled ${match.brand} ${match.model}"
-        } else {
-            tacAutoFillMsg = "TAC not in catalog — use dropdowns below"
+            tacAutoFillMsg = "Auto-filled ${match.brand} ${match.model} (${match.ram}/${match.storage})"
         }
     }
 
-    val devicePhotoPicker = rememberLauncherForActivityResult(
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = tempCameraUri
+        if (success && uri != null) {
+            isCompressing = true
+            scope.launch {
+                val folder = if (pendingCameraTarget == "kyc") "kyc" else "devices"
+                vm.compressAndUploadImage(uri, folder, imei.ifBlank { folder })
+                    .onSuccess { url ->
+                        if (pendingCameraTarget == "kyc") kycPhotoUrls = kycPhotoUrls + url
+                        else devicePhotoUrls = devicePhotoUrls + url
+                    }
+                    .onFailure { vm.showMessage("Photo save failed: ${it.message}") }
+                isCompressing = false
+            }
+        }
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val uri = createTempCameraPhotoUri(context, pendingCameraTarget)
+            tempCameraUri = uri
+            cameraLauncher.launch(uri)
+        } else {
+            vm.showMessage("Camera permission is needed to take direct photos.")
+        }
+    }
+
+    fun launchDirectCamera(target: String) {
+        pendingCameraTarget = target
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            val uri = createTempCameraPhotoUri(context, target)
+            tempCameraUri = uri
+            cameraLauncher.launch(uri)
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val deviceGalleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
@@ -105,13 +170,13 @@ fun BuyPhoneScreen(
             scope.launch {
                 vm.compressAndUploadImage(uri, "devices", imei.ifBlank { "phone" })
                     .onSuccess { url -> devicePhotoUrls = devicePhotoUrls + url }
-                    .onFailure { vm.showMessage("Photo compression/upload failed: ${it.message}") }
+                    .onFailure { vm.showMessage("Photo upload failed: ${it.message}") }
                 isCompressing = false
             }
         }
     }
 
-    val kycPhotoPicker = rememberLauncherForActivityResult(
+    val kycGalleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
@@ -135,6 +200,82 @@ fun BuyPhoneScreen(
         )
     }
 
+    if (showSignaturePad) {
+        SignaturePadDialog(
+            onSaveSignature = { bmp ->
+                showSignaturePad = false
+                isCompressing = true
+                scope.launch {
+                    vm.saveSignatureBitmap(bmp, imei)
+                        .onSuccess { url ->
+                            signatureUrl = url
+                            vm.showMessage("Digital signature captured")
+                        }
+                        .onFailure { vm.showMessage("Signature error: ${it.message}") }
+                    isCompressing = false
+                }
+            },
+            onDismiss = { showSignaturePad = false }
+        )
+    }
+
+    // Post-purchase Shapath Patra (Seller Declaration) dialog
+    purchasedDeviceForShapath?.let { dev ->
+        AlertDialog(
+            onDismissRequest = {
+                purchasedDeviceForShapath = null
+                onPurchased()
+            },
+            icon = { Icon(Icons.Default.Verified, contentDescription = null, tint = MobiColors.EmeraldSuccess) },
+            title = { Text("Purchase Saved! Shapath Patra", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Device ${dev.displayTitle()} added to stock.", style = MaterialTheme.typography.bodySmall)
+                    DropdownField(
+                        label = "Declaration Language",
+                        selected = shapathLang,
+                        options = ShapathLanguage.ALL,
+                        onSelected = { shapathLang = it }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                DocumentExporter.exportShapathPatraPdf(context, dev, shopConfig, shapathLang)
+                                    .onSuccess { uri ->
+                                        DocumentExporter.shareUri(context, uri, "application/pdf", "Share Shapath Patra")
+                                    }
+                            }
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Share PDF")
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                DocumentExporter.exportShapathPatraPdf(context, dev, shopConfig, shapathLang)
+                                    .onSuccess { uri ->
+                                        DocumentExporter.printPdfUri(context, uri, "ShapathPatra_${dev.imei.takeLast(6)}")
+                                    }
+                            }
+                        ) {
+                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Print")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    purchasedDeviceForShapath = null
+                    onPurchased()
+                }) { Text("Done") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -142,21 +283,22 @@ fun BuyPhoneScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Buy Phone (Customer Intake)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Buy Used Phone (1-Min Flow)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-        // IMEI & TAC Auto-Fill
+        // 1. IMEI & Duplicate Check & Specs
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("1. Device IMEI & Specs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("1. IMEI Scan & Device Specs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = imei,
                     onValueChange = {
                         val clean = it.filter { c -> c.isDigit() }.take(15)
-                        if (clean.length >= 8) applyImeiLookup(clean) else imei = clean
+                        if (clean.length >= 8) applyImeiLookup(clean) else { imei = clean; duplicateWarning = null }
                     },
                     label = { Text("15-Digit IMEI *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
+                    isError = duplicateWarning != null,
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = {
                         IconButton(onClick = { showScanner = true }) {
@@ -164,7 +306,9 @@ fun BuyPhoneScreen(
                         }
                     }
                 )
-                if (tacAutoFillMsg != null) {
+                if (duplicateWarning != null) {
+                    Text(duplicateWarning!!, color = MobiColors.RoseDanger, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                } else if (tacAutoFillMsg != null) {
                     Text(tacAutoFillMsg!!, style = MaterialTheme.typography.labelSmall, color = MobiColors.TealAccent)
                 }
 
@@ -189,21 +333,94 @@ fun BuyPhoneScreen(
             }
         }
 
-        // Customer & KYC
+        // 2. Direct Camera & Gallery Photos + Signature
+        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("2. Phone Photos, ID Proof & Digital Signature", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (isCompressing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+
+                Text("Mobile Photos (${devicePhotoUrls.size})", style = MaterialTheme.typography.labelMedium, color = MobiColors.TextMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { launchDirectCamera("device") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Camera")
+                    }
+                    OutlinedButton(
+                        onClick = { deviceGalleryPicker.launch("image/*") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Gallery")
+                    }
+                }
+
+                Text("Seller ID / KYC Photos (${kycPhotoUrls.size})", style = MaterialTheme.typography.labelMedium, color = MobiColors.TextMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = { launchDirectCamera("kyc") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("ID Camera")
+                    }
+                    OutlinedButton(
+                        onClick = { kycGalleryPicker.launch("image/*") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("ID Gallery")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showSignaturePad = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (signatureUrl.isBlank()) "Capture Seller Digital Signature" else "Signature Captured ✓ (Tap to Re-sign)")
+                }
+
+                val thumbs = (devicePhotoUrls + kycPhotoUrls + listOfNotNull(signatureUrl.takeIf { it.isNotBlank() }))
+                if (thumbs.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(thumbs) { url ->
+                            AsyncImage(
+                                model = url,
+                                contentDescription = "Captured photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Seller KYC Details
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("2. Customer & KYC Details", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("3. Seller KYC Details", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = { customerName = it },
-                    label = { Text("Customer Name *") },
+                    label = { Text("Seller Full Name *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = customerPhone,
                     onValueChange = { customerPhone = it },
-                    label = { Text("Phone Number *") },
+                    label = { Text("Contact Number *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -231,50 +448,10 @@ fun BuyPhoneScreen(
             }
         }
 
-        // Photos (Native ~150-200 KB compression)
+        // 4. Pricing, Accessories & Payment
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("3. Phone & KYC Photos (Auto-Compressed ~150-200 KB)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                if (isCompressing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = { devicePhotoPicker.launch("image/*") },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Phone (${devicePhotoUrls.size})")
-                    }
-                    OutlinedButton(
-                        onClick = { kycPhotoPicker.launch("image/*") },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("KYC (${kycPhotoUrls.size})")
-                    }
-                }
-                if (devicePhotoUrls.isNotEmpty() || kycPhotoUrls.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(devicePhotoUrls + kycPhotoUrls) { url ->
-                            AsyncImage(
-                                model = url,
-                                contentDescription = "Captured photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Accessories, Quick Check & Pricing
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("4. Pricing, Accessories & Payment", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("4. Buy Price, Accessories & Payment", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = hasBox, onCheckedChange = { hasBox = it })
@@ -314,12 +491,28 @@ fun BuyPhoneScreen(
                     DropdownField("Status", paymentStatus, PaymentStatus.ALL, { paymentStatus = it }, Modifier.weight(1f))
                 }
 
-                if (paymentStatus == PaymentStatus.PARTIAL) {
+                if (paymentMode == PaymentMode.SPLIT) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = cashSplitText,
+                            onValueChange = { cashSplitText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Cash (₹)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = upiSplitText,
+                            onValueChange = { upiSplitText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("UPI (₹)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else if (paymentStatus == PaymentStatus.PARTIAL) {
                     OutlinedTextField(
                         value = paidAmountText,
                         onValueChange = { paidAmountText = it.filter { c -> c.isDigit() || c == '.' } },
                         label = { Text("Paid Now (₹)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -327,7 +520,7 @@ fun BuyPhoneScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = runDiagPassed, onCheckedChange = { runDiagPassed = it })
-                    Text("Initial Check Passed (Ready to Sell)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text("Ready to Sell Immediately", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     OutlinedTextField(
                         value = batteryHealth,
                         onValueChange = { batteryHealth = it.filter { c -> c.isDigit() }.take(3) },
@@ -347,15 +540,22 @@ fun BuyPhoneScreen(
         }
 
         Button(
+            enabled = duplicateWarning == null,
             onClick = {
                 val buyPrice = buyPriceText.toDoubleOrNull() ?: 0.0
                 if (imei.length < 8 || model.isBlank() || customerName.isBlank() || buyPrice <= 0.0) {
-                    vm.showMessage("Please fill IMEI, Model, Customer Name, and Buy Price.")
+                    vm.showMessage("Please fill IMEI, Model, Seller Name, and Buy Price.")
                     return@Button
                 }
-                val paidNow = when (paymentStatus) {
-                    PaymentStatus.PAID -> buyPrice
-                    PaymentStatus.DUE -> 0.0
+                val cashAmt = if (paymentMode == PaymentMode.SPLIT) (cashSplitText.toDoubleOrNull() ?: 0.0)
+                else if (paymentMode == PaymentMode.CASH && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
+                val upiAmt = if (paymentMode == PaymentMode.SPLIT) (upiSplitText.toDoubleOrNull() ?: 0.0)
+                else if (paymentMode == PaymentMode.UPI && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
+
+                val paidNow = when {
+                    paymentMode == PaymentMode.SPLIT -> (cashAmt + upiAmt)
+                    paymentStatus == PaymentStatus.PAID -> buyPrice
+                    paymentStatus == PaymentStatus.DUE -> 0.0
                     else -> paidAmountText.toDoubleOrNull() ?: 0.0
                 }
                 val targetSell = targetSellText.toDoubleOrNull() ?: (buyPrice * 1.22)
@@ -379,14 +579,19 @@ fun BuyPhoneScreen(
                     kycComplete = kycComplete,
                     kycImageUrls = kycPhotoUrls,
                     devicePhotoUrls = devicePhotoUrls,
+                    sellerSignatureUrl = signatureUrl,
+                    shapathGenerated = true,
                     hasBox = hasBox,
                     hasCharger = hasCharger,
                     hasBill = hasBill,
                     buyPrice = buyPrice,
                     targetSellPrice = targetSell,
+                    warrantyDays = shopConfig.defaultWarrantyDays,
                     paymentMode = paymentMode,
                     paymentStatus = paymentStatus,
                     paidAmount = paidNow,
+                    cashPaid = cashAmt,
+                    upiPaid = upiAmt,
                     diagnosticPassed = runDiagPassed,
                     diagnosticReport = DiagnosticReport(
                         batteryHealthPercent = batteryHealth.toIntOrNull() ?: 90,
@@ -394,7 +599,9 @@ fun BuyPhoneScreen(
                     ),
                     notes = notes
                 )
-                vm.submitCustomerPurchase(device) { onPurchased() }
+                vm.submitCustomerPurchase(device) { saved ->
+                    purchasedDeviceForShapath = saved
+                }
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -402,7 +609,7 @@ fun BuyPhoneScreen(
         ) {
             Icon(Icons.Default.CheckCircle, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Save Customer Purchase")
+            Text("Save Purchase & Generate Shapath Patra")
         }
         Spacer(Modifier.height(16.dp))
     }
