@@ -34,6 +34,7 @@ import com.mobicart.ui.components.PdfPreviewDialog
 import com.mobicart.ui.components.ReusableDateField
 import com.mobicart.ui.components.ReusableDateTimeField
 import com.mobicart.ui.components.SignaturePadDialog
+import com.mobicart.ui.components.TransactionReminderToggleBlock
 import com.mobicart.ui.components.createTempCameraPhotoUri
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
@@ -51,8 +52,10 @@ fun BuyPhoneScreen(
     val shopConfig by vm.shopConfig.collectAsState()
     val buybackDraft by vm.buybackDraft.collectAsState()
     val buybackOffer by vm.buybackSuggestedOffer.collectAsState()
+    val buybackFloor by vm.buybackFloorPrice.collectAsState()
+    val buybackQuote by vm.buybackQuoteDraft.collectAsState()
 
-    var imei by remember { mutableStateOf("") }
+    var imei by remember { mutableStateOf(buybackQuote?.imei.orEmpty()) }
     var duplicateWarning by remember { mutableStateOf<String?>(null) }
 
     var brand by remember { mutableStateOf(buybackDraft?.brand ?: TacCatalog.brands.first()) }
@@ -60,7 +63,7 @@ fun BuyPhoneScreen(
     var ram by remember { mutableStateOf(buybackDraft?.ram ?: "8 GB") }
     var storage by remember { mutableStateOf(buybackDraft?.storage ?: "128 GB") }
     var color by remember { mutableStateOf(buybackDraft?.color ?: "Black") }
-    var grade by remember { mutableStateOf(DeviceGrade.A) }
+    var grade by remember { mutableStateOf(buybackQuote?.conditionGrade ?: DeviceGrade.A) }
 
     var customerName by remember { mutableStateOf("") }
     var customerPhone by remember { mutableStateOf("") }
@@ -98,9 +101,16 @@ fun BuyPhoneScreen(
     var purchaseDate by remember { mutableStateOf(System.currentTimeMillis()) }
     var followUpAt by remember { mutableStateOf<Long?>(null) }
     var followUpNote by remember { mutableStateOf("") }
+    var remindMissingAccessory by remember { mutableStateOf(false) }
+    var missingAccessoryNote by remember { mutableStateOf("") }
+    var missingAccessoryAt by remember { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
+    var remindPartialPayment by remember { mutableStateOf(false) }
+    var partialPaymentNote by remember { mutableStateOf("") }
+    var partialPaymentAt by remember { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
     val activeRole by vm.activeRole.collectAsState()
     val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
-    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
+    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER) ||
+        activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.CREATE)
 
     var pendingCameraTarget by rememberSaveable { mutableStateOf("device") } // "device" or "kyc"
     var tempCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
@@ -587,8 +597,48 @@ fun BuyPhoneScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (canCreateReminder) {
+                    HorizontalDivider()
+                    Text("Transaction Reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    TransactionReminderToggleBlock(
+                        title = "Missing Accessories to Collect",
+                        enabled = remindMissingAccessory,
+                        onToggle = { checked ->
+                            remindMissingAccessory = checked
+                            if (checked && missingAccessoryNote.isBlank()) {
+                                val missing = listOfNotNull(
+                                    if (!hasBox) "Box" else null,
+                                    if (!hasCharger) "Charger" else null,
+                                    if (!hasBill) "Bill" else null
+                                ).joinToString(", ")
+                                missingAccessoryNote = if (missing.isNotBlank()) "Collect: $missing" else "Collect pending accessories"
+                            }
+                        },
+                        note = missingAccessoryNote,
+                        onNoteChange = { missingAccessoryNote = it },
+                        noteLabel = "Missing Accessory Details (Box / Charger / Bill)",
+                        scheduledAt = missingAccessoryAt,
+                        onDateTimeSelected = { missingAccessoryAt = it }
+                    )
+                    TransactionReminderToggleBlock(
+                        title = "Partial / Balance Payment Reminder",
+                        enabled = remindPartialPayment,
+                        onToggle = { checked ->
+                            remindPartialPayment = checked
+                            if (checked && partialPaymentNote.isBlank()) {
+                                val total = buyPriceText.toDoubleOrNull() ?: 0.0
+                                val paid = paidAmountText.toDoubleOrNull() ?: 0.0
+                                val rem = (total - paid).coerceAtLeast(0.0)
+                                partialPaymentNote = if (rem > 0) "Remaining ₹${rem.toLong()} balance" else "Partial payment follow-up"
+                            }
+                        },
+                        note = partialPaymentNote,
+                        onNoteChange = { partialPaymentNote = it },
+                        noteLabel = "Partial Payment Note",
+                        scheduledAt = partialPaymentAt,
+                        onDateTimeSelected = { partialPaymentAt = it }
+                    )
                     ReusableDateTimeField(
-                        label = "Schedule Follow-up Reminder (Opt)",
+                        label = "Schedule General Follow-up (Opt)",
                         millis = followUpAt,
                         onDateTimeSelected = { followUpAt = it },
                         modifier = Modifier.fillMaxWidth()
@@ -648,6 +698,7 @@ fun BuyPhoneScreen(
             hasBill = hasBill,
             buyPrice = buyPrice,
             targetSellPrice = targetSell,
+            minSellingPrice = buybackFloor ?: 0.0,
             warrantyDays = shopConfig.defaultWarrantyDays,
             paymentMode = paymentMode,
             paymentStatus = paymentStatus,
@@ -660,10 +711,40 @@ fun BuyPhoneScreen(
                 batteryHealthPercent = batteryHealth.toIntOrNull() ?: 90,
                 notes = notes
             ),
+            cashifyRateSnapshot = buybackQuote?.cashifyRateAmount,
+            cashifySourceMode = buybackQuote?.cashifySourceMode.orEmpty(),
+            cashifySyncedAt = buybackQuote?.cashifySyncedAt ?: 0L,
+            buybackQuoteId = buybackQuote?.id.orEmpty(),
             notes = notes
         )
-        vm.submitCustomerPurchase(device, followUpAt, followUpNote) { saved ->
+        val buyReminders = buildList {
+            if (remindMissingAccessory && missingAccessoryAt != null) {
+                add(
+                    BuySellReminderDraft(
+                        category = ReminderCategory.MISSING_ACCESSORY_COLLECT,
+                        scheduledAt = missingAccessoryAt!!,
+                        notes = missingAccessoryNote.ifBlank { "Collect missing accessories from seller" }
+                    )
+                )
+            }
+            if (remindPartialPayment && partialPaymentAt != null) {
+                add(
+                    BuySellReminderDraft(
+                        category = ReminderCategory.PARTIAL_PAYMENT,
+                        scheduledAt = partialPaymentAt!!,
+                        notes = partialPaymentNote.ifBlank { "Partial payment settlement due" }
+                    )
+                )
+            }
+        }
+        vm.submitCustomerPurchase(device, followUpAt, followUpNote, buyReminders) { saved ->
             purchasedDeviceForShapath = saved
+            remindMissingAccessory = false
+            missingAccessoryNote = ""
+            remindPartialPayment = false
+            partialPaymentNote = ""
+            followUpAt = null
+            followUpNote = ""
         }
     }
 

@@ -25,7 +25,7 @@ import com.mobicart.ui.theme.MobiColors
 @Composable
 fun LoginScreen(
     onLogin: (email: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
-    onRegister: (name: String, email: String, phone: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+    onRegister: (name: String, email: String, phone: String, pass: String, requestedRole: String, onSuccess: (StaffUser) -> Unit, onError: (String) -> Unit) -> Unit,
     onForgotPassword: (email: String) -> Unit,
     onSendOtp: (phone: String, activity: Activity?, onCodeSent: (String) -> Unit, onAutoVerified: () -> Unit, onError: (String) -> Unit) -> Unit,
     onVerifyOtp: (phone: String, otp: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
@@ -38,10 +38,12 @@ fun LoginScreen(
     var email by remember { mutableStateOf(if (BuildConfig.IS_DEMO) "owner@mobicart.in" else "") }
     var phone by remember { mutableStateOf(if (BuildConfig.IS_DEMO) "9845022334" else "") }
     var password by remember { mutableStateOf(if (BuildConfig.IS_DEMO) "demo1234" else "") }
+    var requestedRole by remember { mutableStateOf(UserRole.STAFF) }
     var otpCode by remember { mutableStateOf("") }
     var otpSent by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -95,9 +97,25 @@ fun LoginScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (authTab) {
                     0 -> {
+                        if (infoMsg != null) {
+                            Surface(
+                                color = MobiColors.TealAccent.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.HourglassTop, contentDescription = null, tint = MobiColors.TealAccent, modifier = Modifier.size(18.dp))
+                                    Text(infoMsg!!, color = MobiColors.TealAccent, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = email,
-                            onValueChange = { email = it; errorMsg = null },
+                            onValueChange = { email = it; errorMsg = null; infoMsg = null },
                             label = { Text("Email") },
                             leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
                             singleLine = true,
@@ -105,7 +123,7 @@ fun LoginScreen(
                         )
                         OutlinedTextField(
                             value = password,
-                            onValueChange = { password = it; errorMsg = null },
+                            onValueChange = { password = it; errorMsg = null; infoMsg = null },
                             label = { Text("Password") },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                             visualTransformation = PasswordVisualTransformation(),
@@ -118,6 +136,7 @@ fun LoginScreen(
                         Button(
                             onClick = {
                                 isLoading = true
+                                infoMsg = null
                                 onLogin(
                                     email,
                                     password,
@@ -212,7 +231,7 @@ fun LoginScreen(
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it; errorMsg = null },
-                            label = { Text("Full Name / Shop Owner") },
+                            label = { Text("Full Name / Staff Name") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -239,6 +258,40 @@ fun LoginScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Text("Requested Role", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = requestedRole == UserRole.STAFF,
+                                onClick = { requestedRole = UserRole.STAFF },
+                                label = { Text("Seller") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = requestedRole == UserRole.FLOOR_STAFF,
+                                onClick = { requestedRole = UserRole.FLOOR_STAFF },
+                                label = { Text("Staff") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = requestedRole == UserRole.CASHIER,
+                                onClick = { requestedRole = UserRole.CASHIER },
+                                label = { Text("Cashier") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = requestedRole == UserRole.ADMIN,
+                                onClick = { requestedRole = UserRole.ADMIN },
+                                label = { Text("Branch Admin") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Text(
+                            "New signups require Admin approval before sign-in.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MobiColors.TextMuted
+                        )
                         if (errorMsg != null) {
                             Text(errorMsg!!, color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall)
                         }
@@ -246,18 +299,31 @@ fun LoginScreen(
                             enabled = !isLoading && name.isNotBlank() && email.isNotBlank() && password.length >= 6,
                             onClick = {
                                 isLoading = true
+                                errorMsg = null
+                                infoMsg = null
                                 onRegister(
                                     name,
                                     email,
                                     phone,
                                     password,
-                                    { isLoading = false; onAuthenticated() },
+                                    requestedRole,
+                                    { createdUser ->
+                                        isLoading = false
+                                        if (createdUser.isPending()) {
+                                            password = ""
+                                            authTab = 0
+                                            infoMsg = "Account created for ${createdUser.email}. Pending Admin approval before sign-in."
+                                        } else {
+                                            onAuthenticated()
+                                        }
+                                    },
                                     { err -> isLoading = false; errorMsg = err }
                                 )
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Create Account")
+                            if (isLoading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            else Text("Create Account")
                         }
                     }
                 }
@@ -272,6 +338,8 @@ fun LoginScreen(
                 StaffUser("user-super", "Vikramaditya (Super Admin)", "superadmin@mobicart.in", "+91 98450 00001", UserRole.SUPER_ADMIN, "ALL"),
                 StaffUser("user-owner", "Aarav (Owner - All Branches)", "owner@mobicart.in", "+91 98450 22334", UserRole.OWNER, "ALL"),
                 StaffUser("user-admin-kora", "Neha (Admin - Koramangala)", "neha@mobicart.in", "+91 98450 22335", UserRole.ADMIN, "branch-kora"),
+                StaffUser("user-floor-staff", "Ananya (Staff - Koramangala)", "staff@mobicart.in", "+91 98450 77881", UserRole.FLOOR_STAFF, "branch-kora"),
+                StaffUser("user-cashier", "Karthik (Cashier - Koramangala)", "cashier@mobicart.in", "+91 98450 77882", UserRole.CASHIER, "branch-kora"),
                 StaffUser("user-staff-indi", "Rohan (Seller - Daily Ops Only)", "rohan@mobicart.in", "+91 98450 55667", UserRole.STAFF, "branch-indi")
             )
             roles.forEach { roleUser ->

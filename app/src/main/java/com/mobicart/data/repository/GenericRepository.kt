@@ -232,6 +232,14 @@ open class GenericRepository @Inject constructor(
             targetType == String::class.java -> value.toString()
             targetType.isAssignableFrom(Map::class.java) && value is Map<*, *> -> value
             targetType.isAssignableFrom(List::class.java) && value is List<*> -> value
+            value is Map<*, *> -> {
+                try {
+                    @Suppress("UNCHECKED_CAST")
+                    deserializeFromMap("", value as Map<String, Any?>, targetType)
+                } catch (_: Exception) {
+                    null
+                }
+            }
             else -> null
         }
     }

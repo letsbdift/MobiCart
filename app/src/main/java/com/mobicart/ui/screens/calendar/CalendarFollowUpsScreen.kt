@@ -179,7 +179,12 @@ fun CalendarFollowUpsScreen(vm: MobiCartViewModel) {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(rem.module, style = MaterialTheme.typography.labelSmall, color = MobiColors.IndigoPrimary, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "${rem.module} • ${rem.category}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MobiColors.IndigoPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 Surface(
                                     color = when {
                                         rem.completed -> MobiColors.EmeraldSuccess.copy(alpha = 0.14f)

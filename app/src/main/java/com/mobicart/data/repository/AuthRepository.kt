@@ -10,11 +10,18 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.mobicart.BuildConfig
 import com.mobicart.data.model.Collections
 import com.mobicart.data.model.DefaultRoles
+import com.mobicart.data.model.ShopConfig
 import com.mobicart.data.model.StaffUser
+import com.mobicart.data.model.UserApprovalStatus
 import com.mobicart.data.model.UserRole
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -23,8 +30,10 @@ import javax.inject.Singleton
 @Singleton
 class AuthRepository @Inject constructor(
     private val auth: FirebaseAuth,
-    private val firestore: FirebaseFirestore
+    private val firestore: FirebaseFirestore,
+    private val genericRepo: GenericRepository
 ) {
+    private val authScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _currentStaffUser = MutableStateFlow<StaffUser?>(
         if (BuildConfig.IS_DEMO) {
             StaffUser(
@@ -46,9 +55,31 @@ class AuthRepository @Inject constructor(
     val isLoggedIn: Boolean
         get() = if (BuildConfig.IS_DEMO) _currentStaffUser.value != null else auth.currentUser != null
 
+    private fun approvalGateError(user: StaffUser): String? = when {
+        user.isApproved() -> null
+        user.isRejected() -> "Your account request was declined by an Admin."
+        else -> "Your account is pending Admin approval."
+    }
+
+    private fun resolveRoleIdForName(roleName: String): String = when {
+        roleName.equals(UserRole.SUPER_ADMIN, ignoreCase = true) -> DefaultRoles.superAdmin.id
+        roleName.equals(UserRole.OWNER, ignoreCase = true) -> DefaultRoles.owner.id
+        roleName.equals(UserRole.ADMIN, ignoreCase = true) -> DefaultRoles.admin.id
+        roleName.equals(UserRole.FLOOR_STAFF, ignoreCase = true) -> DefaultRoles.staff.id
+        roleName.equals(UserRole.CASHIER, ignoreCase = true) -> DefaultRoles.cashier.id
+        else -> DefaultRoles.seller.id
+    }
+
     suspend fun login(email: String, password: String): Result<StaffUser> {
         val cleanEmail = email.trim().lowercase()
         if (BuildConfig.IS_DEMO) {
+            val users = genericRepo.getCollection<StaffUser>(Collections.USERS).first()
+            val matched = users.firstOrNull { it.email.equals(cleanEmail, ignoreCase = true) }
+            if (matched != null) {
+                approvalGateError(matched)?.let { return Result.failure(Exception(it)) }
+                _currentStaffUser.value = matched
+                return Result.success(matched)
+            }
             val demoProfile = buildDemoProfileForEmail(cleanEmail)
             _currentStaffUser.value = demoProfile
             return Result.success(demoProfile)
@@ -57,10 +88,11 @@ class AuthRepository @Inject constructor(
         return try {
             val res = auth.signInWithEmailAndPassword(cleanEmail, password).await()
             val firebaseUser = res.user ?: throw IllegalStateException("Empty Firebase user")
-            val profile = fetchOrBuildProdProfile(firebaseUser.uid, cleanEmail, firebaseUser.phoneNumber.orEmpty())
-            if (profile.status.lowercase() != "approved") {
+            val profile = fetchOrBuildProdProfile(firebaseUser.uid, cleanEmail, firebaseUser.phoneNumber.orEmpty(), createPendingIfMissing = true)
+            approvalGateError(profile)?.let { err ->
                 auth.signOut()
-                return Result.failure(Exception("Account pending admin approval."))
+                _currentStaffUser.value = null
+                return Result.failure(Exception(err))
             }
             _currentStaffUser.value = profile
             Result.success(profile)
@@ -69,37 +101,78 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    suspend fun register(name: String, email: String, phone: String, password: String, role: String = UserRole.OWNER): Result<StaffUser> {
+    suspend fun register(
+        name: String,
+        email: String,
+        phone: String,
+        password: String,
+        requestedRole: String = UserRole.STAFF
+    ): Result<StaffUser> {
         val cleanEmail = email.trim().lowercase()
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
         if (BuildConfig.IS_DEMO) {
-            val user = StaffUser(
-                id = "user-demo-${System.currentTimeMillis()}",
-                name = name,
+            val existing = genericRepo.getCollection<StaffUser>(Collections.USERS).first()
+            if (existing.any { it.email.equals(cleanEmail, ignoreCase = true) }) {
+                return Result.failure(IllegalArgumentException("An account with this email already exists."))
+            }
+            val userId = "user-signup-${System.currentTimeMillis()}"
+            val pendingUser = StaffUser(
+                id = userId,
+                name = cleanName,
                 email = cleanEmail,
-                phone = phone,
-                role = role,
-                branchId = if (UserRole.isSeller(role)) "branch-kora" else "ALL",
-                status = "approved",
+                phone = cleanPhone,
+                role = requestedRole,
+                roleId = resolveRoleIdForName(requestedRole),
+                branchId = "",
+                status = UserApprovalStatus.PENDING,
                 pinCode = "1234"
             )
-            _currentStaffUser.value = user
-            return Result.success(user)
+            genericRepo.setDocument(Collections.USERS, userId, pendingUser)
+                .onFailure { return Result.failure(it) }
+            _currentStaffUser.value = null
+            return Result.success(pendingUser)
         }
         return try {
             val res = auth.createUserWithEmailAndPassword(cleanEmail, password).await()
             val uid = res.user?.uid ?: throw IllegalStateException("Failed to create account")
-            val profile = StaffUser(
-                id = uid,
-                name = name,
-                email = cleanEmail,
-                phone = phone,
-                role = role,
-                branchId = "ALL",
-                status = "approved",
-                pinCode = "1234"
-            )
+            val existingUsers = firestore.collection(Collections.USERS).limit(1).get().await()
+            val isFirstUser = existingUsers.isEmpty
+            val profile = if (isFirstUser) {
+                StaffUser(
+                    id = uid,
+                    name = cleanName,
+                    email = cleanEmail,
+                    phone = cleanPhone,
+                    role = UserRole.OWNER,
+                    roleId = DefaultRoles.owner.id,
+                    branchId = "ALL",
+                    status = UserApprovalStatus.APPROVED,
+                    pinCode = "1234"
+                )
+            } else {
+                StaffUser(
+                    id = uid,
+                    name = cleanName,
+                    email = cleanEmail,
+                    phone = cleanPhone,
+                    role = requestedRole,
+                    roleId = resolveRoleIdForName(requestedRole),
+                    branchId = "",
+                    status = UserApprovalStatus.PENDING,
+                    pinCode = "1234"
+                )
+            }
             firestore.collection(Collections.USERS).document(uid).set(profile).await()
-            _currentStaffUser.value = profile
+            if (isFirstUser) {
+                runCatching {
+                    firestore.collection(Collections.SHOP_CONFIG).document("default").set(ShopConfig()).await()
+                }
+                _currentStaffUser.value = profile
+            } else {
+                auth.signOut()
+                _currentStaffUser.value = null
+            }
             Result.success(profile)
         } catch (e: Exception) {
             Result.failure(e)
@@ -138,15 +211,18 @@ class AuthRepository @Inject constructor(
                 override fun onVerificationCompleted(credential: PhoneAuthCredential) {
                     auth.signInWithCredential(credential).addOnSuccessListener { res ->
                         val uid = res.user?.uid ?: return@addOnSuccessListener
-                        val profile = StaffUser(
-                            id = uid,
-                            name = "Store User ($normalized)",
-                            phone = normalized,
-                            role = UserRole.OWNER,
-                            branchId = "ALL"
-                        )
-                        _currentStaffUser.value = profile
-                        onAutoVerified(profile)
+                        authScope.launch {
+                            val profile = fetchOrBuildProdProfile(uid, "", normalized, createPendingIfMissing = true)
+                            val err = approvalGateError(profile)
+                            if (err != null) {
+                                auth.signOut()
+                                _currentStaffUser.value = null
+                                onError(err)
+                            } else {
+                                _currentStaffUser.value = profile
+                                onAutoVerified(profile)
+                            }
+                        }
                     }
                 }
 
@@ -169,6 +245,16 @@ class AuthRepository @Inject constructor(
             if (otpCode != "123456") {
                 return Result.failure(IllegalArgumentException("Invalid Demo OTP (use 123456)"))
             }
+            val cleanDigits = normalized.filter { it.isDigit() }.takeLast(10)
+            val users = genericRepo.getCollection<StaffUser>(Collections.USERS).first()
+            val matched = users.firstOrNull {
+                cleanDigits.isNotBlank() && it.phone.filter { c -> c.isDigit() }.takeLast(10) == cleanDigits
+            }
+            if (matched != null) {
+                approvalGateError(matched)?.let { return Result.failure(Exception(it)) }
+                _currentStaffUser.value = matched
+                return Result.success(matched)
+            }
             val demoUser = if (normalized.endsWith("55667")) {
                 StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", normalized, UserRole.STAFF, DefaultRoles.seller.id, "branch-indi")
             } else {
@@ -183,7 +269,12 @@ class AuthRepository @Inject constructor(
             val cred = PhoneAuthProvider.getCredential(verId, otpCode)
             val res = auth.signInWithCredential(cred).await()
             val uid = res.user?.uid ?: throw IllegalStateException("Auth returned empty user")
-            val profile = fetchOrBuildProdProfile(uid, "", normalized)
+            val profile = fetchOrBuildProdProfile(uid, "", normalized, createPendingIfMissing = true)
+            approvalGateError(profile)?.let { err ->
+                auth.signOut()
+                _currentStaffUser.value = null
+                return Result.failure(Exception(err))
+            }
             _currentStaffUser.value = profile
             Result.success(profile)
         } catch (e: Exception) {
@@ -232,7 +323,12 @@ class AuthRepository @Inject constructor(
         if (BuildConfig.IS_DEMO) return _currentStaffUser.value
         val user = auth.currentUser ?: return null
         return try {
-            val profile = fetchOrBuildProdProfile(user.uid, user.email ?: "", user.phoneNumber ?: "")
+            val profile = fetchOrBuildProdProfile(user.uid, user.email ?: "", user.phoneNumber ?: "", createPendingIfMissing = false)
+            if (approvalGateError(profile) != null) {
+                auth.signOut()
+                _currentStaffUser.value = null
+                return null
+            }
             _currentStaffUser.value = profile
             profile
         } catch (_: Exception) {
@@ -240,7 +336,12 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    private suspend fun fetchOrBuildProdProfile(uid: String, email: String, phone: String): StaffUser {
+    private suspend fun fetchOrBuildProdProfile(
+        uid: String,
+        email: String,
+        phone: String,
+        createPendingIfMissing: Boolean = false
+    ): StaffUser {
         val byUid = firestore.collection(Collections.USERS).document(uid).get().await()
         if (byUid.exists()) {
             byUid.toObject(StaffUser::class.java)?.let { return it.copy(id = uid) }
@@ -250,17 +351,47 @@ class AuthRepository @Inject constructor(
             if (byEmail.exists()) {
                 byEmail.toObject(StaffUser::class.java)?.let { return it.copy(id = uid) }
             }
+            val queryEmail = firestore.collection(Collections.USERS)
+                .whereEqualTo("email", email.trim().lowercase())
+                .limit(1)
+                .get()
+                .await()
+            queryEmail.documents.firstOrNull()?.toObject(StaffUser::class.java)?.let { return it.copy(id = uid) }
         }
-        return StaffUser(
+        val existingUsers = firestore.collection(Collections.USERS).limit(1).get().await()
+        if (existingUsers.isEmpty) {
+            val firstOwner = StaffUser(
+                id = uid,
+                name = email.substringBefore("@").ifBlank { phone.ifBlank { "Store Owner" } },
+                email = email,
+                phone = phone,
+                role = UserRole.OWNER,
+                roleId = DefaultRoles.owner.id,
+                branchId = "ALL",
+                status = UserApprovalStatus.APPROVED,
+                pinCode = "1234"
+            )
+            runCatching {
+                firestore.collection(Collections.USERS).document(uid).set(firstOwner).await()
+                firestore.collection(Collections.SHOP_CONFIG).document("default").set(ShopConfig()).await()
+            }
+            return firstOwner
+        }
+        val pendingProfile = StaffUser(
             id = uid,
-            name = email.substringBefore("@").ifBlank { phone.ifBlank { "Store Owner" } },
+            name = email.substringBefore("@").ifBlank { phone.ifBlank { "New Staff" } },
             email = email,
             phone = phone,
-            role = UserRole.OWNER,
-            branchId = "ALL",
-            status = "approved",
+            role = UserRole.STAFF,
+            roleId = DefaultRoles.seller.id,
+            branchId = "",
+            status = UserApprovalStatus.PENDING,
             pinCode = "1234"
         )
+        if (createPendingIfMissing) {
+            runCatching { firestore.collection(Collections.USERS).document(uid).set(pendingProfile).await() }
+        }
+        return pendingProfile
     }
 
     fun switchDemoRole(user: StaffUser) {

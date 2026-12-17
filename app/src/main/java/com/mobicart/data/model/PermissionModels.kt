@@ -69,6 +69,7 @@ data class ModulePermissionSet(
 
     companion object {
         fun full() = ModulePermissionSet(view = true, create = true, edit = true, delete = true, approve = true)
+        fun viewCreateEditApprove() = ModulePermissionSet(view = true, create = true, edit = true, delete = false, approve = true)
         fun viewOnly() = ModulePermissionSet(view = true)
         fun viewAndCreate() = ModulePermissionSet(view = true, create = true)
     }
@@ -179,16 +180,87 @@ object DefaultRoles {
     val admin = RoleDefinition(
         id = "role-admin",
         name = UserRole.ADMIN,
-        description = "Branch Admin with operational, financial, and calendar permissions",
+        description = "Branch Manager / Operations Lead (Selling & Dues ON; Purchase, Profit, Delete & Backdating OFF)",
+        isSystemRole = true,
+        branchRestriction = "ASSIGNED_BRANCH_ONLY",
+        storeRestriction = "ALL_STORES",
+        canViewPurchaseAmounts = false,
+        canViewSellingPrices = true,
+        canViewProfitMargins = false,
+        canViewOutstandingDues = true,
+        modulePermissions = AppModuleKey.entries.associate {
+            it.key to ModulePermissionSet.viewCreateEditApprove()
+        },
+        calendarPermissions = CalendarPermissions(
+            viewCalendar = true,
+            createReminder = true,
+            editReschedule = true,
+            completeApprove = true,
+            deleteReminder = false,
+            selectCustomTransactionDates = false
+        )
+    )
+
+    val staff = RoleDefinition(
+        id = "role-staff",
+        name = UserRole.FLOOR_STAFF,
+        description = "Floor Sales & Intake Associate (Intake, Stock, KYC & Follow-ups; Dues/Txns View-only)",
         isSystemRole = true,
         branchRestriction = "ASSIGNED_BRANCH_ONLY",
         storeRestriction = "ASSIGNED_STORE_ONLY",
-        canViewPurchaseAmounts = true,
+        canViewPurchaseAmounts = false,
         canViewSellingPrices = true,
-        canViewProfitMargins = true,
+        canViewProfitMargins = false,
         canViewOutstandingDues = true,
-        modulePermissions = allModulesFull(),
-        calendarPermissions = CalendarPermissions.full()
+        modulePermissions = mapOf(
+            AppModuleKey.DASHBOARD_ANALYTICS.key to ModulePermissionSet.viewOnly(),
+            AppModuleKey.BUY_PHONE.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.SELL_PHONE.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.KYC_REGISTER.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.SHARE_STOCK.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.INVENTORY_MANAGEMENT.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.NOTIFICATIONS_FOLLOWUPS.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.BUY_BACK_GUESS.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.PHONE_CHECK.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.DUES_MANAGEMENT.key to ModulePermissionSet.viewOnly(),
+            AppModuleKey.TRANSACTION_HISTORY.key to ModulePermissionSet.viewOnly()
+        ),
+        calendarPermissions = CalendarPermissions(
+            viewCalendar = true,
+            createReminder = true,
+            editReschedule = false,
+            completeApprove = true,
+            deleteReminder = false,
+            selectCustomTransactionDates = false
+        )
+    )
+
+    val cashier = RoleDefinition(
+        id = "role-cashier",
+        name = UserRole.CASHIER,
+        description = "Billing & Counter Collections (Partial Due Payments & KYC Create; Dues/Txns View-only)",
+        isSystemRole = true,
+        branchRestriction = "ASSIGNED_BRANCH_ONLY",
+        storeRestriction = "ASSIGNED_STORE_ONLY",
+        canViewPurchaseAmounts = false,
+        canViewSellingPrices = true,
+        canViewProfitMargins = false,
+        canViewOutstandingDues = true,
+        modulePermissions = mapOf(
+            AppModuleKey.DASHBOARD_ANALYTICS.key to ModulePermissionSet.viewOnly(),
+            AppModuleKey.PARTIAL_DUE_PAYMENTS.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.KYC_REGISTER.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.DUES_MANAGEMENT.key to ModulePermissionSet.viewOnly(),
+            AppModuleKey.TRANSACTION_HISTORY.key to ModulePermissionSet.viewOnly()
+        ),
+        calendarPermissions = CalendarPermissions(
+            viewCalendar = true,
+            createReminder = false,
+            editReschedule = false,
+            completeApprove = false,
+            deleteReminder = false,
+            selectCustomTransactionDates = false
+        )
     )
 
     val seller = RoleDefinition(
@@ -218,7 +290,7 @@ object DefaultRoles {
         )
     )
 
-    val builtInList = listOf(superAdmin, owner, admin, seller)
+    val builtInList = listOf(superAdmin, owner, admin, staff, cashier, seller)
 
     fun resolveRoleForUser(user: StaffUser?, roles: List<RoleDefinition>): RoleDefinition {
         val pool = if (roles.isNotEmpty()) roles else builtInList

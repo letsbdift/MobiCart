@@ -18,12 +18,16 @@ import com.mobicart.data.model.*
 import com.mobicart.ui.components.DropdownField
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
+import com.mobicart.util.Formatters
 
 @Composable
 fun RolePermissionsScreen(vm: MobiCartViewModel) {
     val roles by vm.roles.collectAsState()
     val users by vm.staffUsers.collectAsState()
+    val pendingUsers by vm.pendingUsers.collectAsState()
     val branches by vm.branches.collectAsState()
+    val currentUser by vm.currentUser.collectAsState()
+    val activeRole by vm.activeRole.collectAsState()
 
     var selectedRoleId by remember(roles) { mutableStateOf(roles.firstOrNull()?.id ?: DefaultRoles.seller.id) }
     val selectedRole = roles.firstOrNull { it.id == selectedRoleId } ?: roles.firstOrNull() ?: DefaultRoles.seller
@@ -81,6 +85,130 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Custom Role")
+            }
+        }
+
+        // Pending Signup Approvals Queue
+        val adminBranchOpts = remember(branches, currentUser, activeRole) {
+            if (!activeRole.allowsAllBranches() && currentUser?.branchId?.isNotBlank() == true && currentUser?.branchId != "ALL") {
+                listOf(currentUser!!.branchId)
+            } else {
+                listOf("ALL") + branches.map { it.id }
+            }
+        }
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = if (pendingUsers.isNotEmpty()) {
+                CardDefaults.elevatedCardColors(containerColor = MobiColors.AmberWarning.copy(alpha = 0.08f))
+            } else {
+                CardDefaults.elevatedCardColors()
+            }
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Pending Signup Approvals", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Surface(
+                        color = (if (pendingUsers.isNotEmpty()) MobiColors.AmberWarning else MobiColors.TealAccent).copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            if (pendingUsers.isNotEmpty()) "${pendingUsers.size} Pending" else "All Clear",
+                            color = if (pendingUsers.isNotEmpty()) MobiColors.AmberWarning else MobiColors.TealAccent,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (pendingUsers.isEmpty()) {
+                    Text(
+                        "No newly signed-up users awaiting approval.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MobiColors.TextMuted
+                    )
+                } else {
+                    pendingUsers.forEach { pending ->
+                        val defaultTargetRole = DefaultRoles.resolveRoleForUser(pending, roles)
+                        var approveRoleName by remember(pending.id, defaultTargetRole.id) { mutableStateOf(defaultTargetRole.name) }
+                        var approveBranch by remember(pending.id, adminBranchOpts) {
+                            val defaultBranch = if (defaultTargetRole.allowsAllBranches() && adminBranchOpts.contains("ALL")) {
+                                "ALL"
+                            } else {
+                                adminBranchOpts.firstOrNull { it != "ALL" } ?: adminBranchOpts.firstOrNull() ?: "ALL"
+                            }
+                            mutableStateOf(defaultBranch)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(pending.name.ifBlank { "New User" }, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        listOfNotNull(
+                                            pending.email.takeIf { it.isNotBlank() },
+                                            pending.phone.takeIf { it.isNotBlank() }
+                                        ).joinToString(" • "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MobiColors.TextMuted
+                                    )
+                                    Text(
+                                        "Requested: ${pending.role} • ${Formatters.dateTime(pending.createdAt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MobiColors.TextMuted
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DropdownField(
+                                    label = "Assign Role",
+                                    selected = approveRoleName,
+                                    options = roles.map { it.name },
+                                    onSelected = { approveRoleName = it },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DropdownField(
+                                    label = "Assign Branch",
+                                    selected = approveBranch,
+                                    options = adminBranchOpts,
+                                    onSelected = { approveBranch = it },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val targetRole = roles.firstOrNull { it.name == approveRoleName } ?: defaultTargetRole
+                                        vm.approvePendingUser(pending, targetRole, approveBranch)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MobiColors.EmeraldSuccess),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Approve")
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.rejectPendingUser(pending) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MobiColors.RoseDanger),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Decline")
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
             }
         }
 
@@ -202,18 +330,41 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
             Text("Save Role Permissions")
         }
 
-        // Assign Roles to Users
-        if (users.isNotEmpty()) {
+        // Assign Roles to Staff (Approved / Declined)
+        val nonPendingUsers = remember(users) { users.filter { !it.isPending() } }
+        if (nonPendingUsers.isNotEmpty()) {
             ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Assign Roles & Branches to Staff", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    users.forEach { u ->
+                    Text("Staff Directory, Roles & Approval Status", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    nonPendingUsers.forEach { u ->
                         val assignedRole = DefaultRoles.resolveRoleForUser(u, roles)
                         var selectedRName by remember(u.id, assignedRole.id) { mutableStateOf(assignedRole.name) }
                         var selectedBranch by remember(u.id, u.branchId) { mutableStateOf(u.branchId.ifBlank { "ALL" }) }
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${u.name} (${u.email.ifBlank { u.phone }})", fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${u.name} (${u.email.ifBlank { u.phone }})",
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    color = (if (u.isApproved()) MobiColors.EmeraldSuccess else MobiColors.RoseDanger).copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        if (u.isApproved()) "APPROVED" else "DECLINED",
+                                        color = if (u.isApproved()) MobiColors.EmeraldSuccess else MobiColors.RoseDanger,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DropdownField(
                                     label = "Role",
@@ -222,19 +373,30 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                                     onSelected = { selectedRName = it },
                                     modifier = Modifier.weight(1f)
                                 )
-                                val branchOpts = listOf("ALL") + branches.map { it.id }
                                 DropdownField(
                                     label = "Branch",
                                     selected = selectedBranch,
-                                    options = branchOpts,
+                                    options = adminBranchOpts,
                                     onSelected = { selectedBranch = it },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            TextButton(onClick = {
-                                val targetRole = roles.firstOrNull { it.name == selectedRName } ?: assignedRole
-                                vm.assignRoleToUser(u, targetRole, selectedBranch)
-                            }) { Text("Apply Role & Branch") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    val targetRole = roles.firstOrNull { it.name == selectedRName } ?: assignedRole
+                                    if (u.isApproved()) {
+                                        vm.assignRoleToUser(u, targetRole, selectedBranch)
+                                    } else {
+                                        vm.approvePendingUser(u, targetRole, selectedBranch)
+                                    }
+                                }) { Text(if (u.isApproved()) "Apply Role & Branch" else "Re-Approve User") }
+                                if (u.isApproved() && currentUser?.id != u.id) {
+                                    TextButton(
+                                        onClick = { vm.rejectPendingUser(u) },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MobiColors.RoseDanger)
+                                    ) { Text("Revoke") }
+                                }
+                            }
                             HorizontalDivider()
                         }
                     }

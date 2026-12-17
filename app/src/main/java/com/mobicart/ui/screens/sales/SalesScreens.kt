@@ -69,9 +69,16 @@ fun SellPhoneScreen(
     var dueDaysText by remember { mutableStateOf("7") }
     var sellingDate by remember { mutableStateOf(System.currentTimeMillis()) }
     var followUpAt by remember { mutableStateOf<Long?>(null) }
+    var remindMissingAccessory by remember { mutableStateOf(false) }
+    var missingAccessoryNote by remember { mutableStateOf("") }
+    var missingAccessoryAt by remember { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
+    var remindPartialPayment by remember { mutableStateOf(false) }
+    var partialPaymentNote by remember { mutableStateOf("") }
+    var partialPaymentAt by remember { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
     val activeRole by vm.activeRole.collectAsState()
     val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
-    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
+    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER) ||
+        activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.CREATE)
     var showScanner by remember { mutableStateOf(false) }
     var completedSale by remember { mutableStateOf<Pair<Transaction, PhoneDevice>?>(null) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
@@ -238,22 +245,6 @@ fun SellPhoneScreen(
                         }
                     }
                 }
-
-                ReusableDateField(
-                    label = "Selling Date",
-                    millis = sellingDate,
-                    enabled = canPickCustomDate,
-                    onDateSelected = { sellingDate = it },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (canCreateReminder) {
-                    ReusableDateTimeField(
-                        label = "Schedule Customer Follow-up (Opt)",
-                        millis = followUpAt,
-                        onDateTimeSelected = { followUpAt = it },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
             }
         }
 
@@ -370,6 +361,40 @@ fun SellPhoneScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (canCreateReminder) {
+                    HorizontalDivider()
+                    Text("Transaction Reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    TransactionReminderToggleBlock(
+                        title = "Missing Accessories to Handover",
+                        enabled = remindMissingAccessory,
+                        onToggle = { checked ->
+                            remindMissingAccessory = checked
+                            if (checked && missingAccessoryNote.isBlank()) {
+                                missingAccessoryNote = "Handover Charger / Box / Bill to customer"
+                            }
+                        },
+                        note = missingAccessoryNote,
+                        onNoteChange = { missingAccessoryNote = it },
+                        noteLabel = "Accessories to Handover",
+                        scheduledAt = missingAccessoryAt,
+                        onDateTimeSelected = { missingAccessoryAt = it }
+                    )
+                    TransactionReminderToggleBlock(
+                        title = "Partial / Due Amount Reminder",
+                        enabled = remindPartialPayment,
+                        onToggle = { checked ->
+                            remindPartialPayment = checked
+                            if (checked && partialPaymentNote.isBlank()) {
+                                val adv = paidNowText.toDoubleOrNull() ?: 0.0
+                                val rem = if (paymentMode == PaymentMode.DUE) (netSale - adv).coerceAtLeast(0.0) else 0.0
+                                partialPaymentNote = if (rem > 0) "Collect remaining ₹${rem.toLong()} balance" else "Collect partial balance due"
+                            }
+                        },
+                        note = partialPaymentNote,
+                        onNoteChange = { partialPaymentNote = it },
+                        noteLabel = "Partial Payment Reminder Note",
+                        scheduledAt = partialPaymentAt,
+                        onDateTimeSelected = { partialPaymentAt = it }
+                    )
                     ReusableDateTimeField(
                         label = "Schedule Customer Follow-up (Opt)",
                         millis = followUpAt,
@@ -403,6 +428,26 @@ fun SellPhoneScreen(
                     PaymentMode.DUE -> paidNowText.toDoubleOrNull() ?: 0.0
                     else -> netSale
                 }
+                val saleReminders = buildList {
+                    if (remindMissingAccessory && missingAccessoryAt != null) {
+                        add(
+                            BuySellReminderDraft(
+                                category = ReminderCategory.MISSING_ACCESSORY_HANDOVER,
+                                scheduledAt = missingAccessoryAt!!,
+                                notes = missingAccessoryNote.ifBlank { "Handover pending accessories to customer" }
+                            )
+                        )
+                    }
+                    if (remindPartialPayment && partialPaymentAt != null) {
+                        add(
+                            BuySellReminderDraft(
+                                category = ReminderCategory.PARTIAL_PAYMENT,
+                                scheduledAt = partialPaymentAt!!,
+                                notes = partialPaymentNote.ifBlank { "Collect partial balance payment" }
+                            )
+                        )
+                    }
+                }
                 vm.sellDevice(
                     device = dev,
                     customerName = customerName,
@@ -417,11 +462,17 @@ fun SellPhoneScreen(
                     warrantyDays = warrantyDaysText.toIntOrNull() ?: shopConfig.defaultWarrantyDays,
                     gstNumber = gstText,
                     sellingDate = sellingDate,
-                    followUpAt = followUpAt
+                    followUpAt = followUpAt,
+                    reminders = saleReminders
                 ) { txn ->
                     completedSale = txn to dev
                     customerName = ""
                     customerPhone = ""
+                    remindMissingAccessory = false
+                    missingAccessoryNote = ""
+                    remindPartialPayment = false
+                    partialPaymentNote = ""
+                    followUpAt = null
                 }
             },
             modifier = Modifier

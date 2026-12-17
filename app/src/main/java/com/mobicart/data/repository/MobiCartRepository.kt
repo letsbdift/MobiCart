@@ -25,6 +25,8 @@ class MobiCartRepository @Inject constructor(
     val usersFlow: Flow<List<StaffUser>> = genericRepo.getCollection(Collections.USERS)
     val rolesFlow: Flow<List<RoleDefinition>> = genericRepo.getCollection(Collections.ROLES)
     val followUpsFlow: Flow<List<FollowUpReminder>> = genericRepo.getCollection(Collections.FOLLOW_UPS)
+    val cashifyRatesFlow: Flow<List<CashifyMarketRate>> = genericRepo.getCollection(Collections.CASHIFY_RATES)
+    val buybackQuotesFlow: Flow<List<BuybackQuote>> = genericRepo.getCollection(Collections.BUYBACK_QUOTES)
 
     val shopConfigFlow: Flow<ShopConfig> = genericRepo.getCollection<ShopConfig>(Collections.SHOP_CONFIG)
         .map { list -> list.firstOrNull() ?: ShopConfig() }
@@ -114,6 +116,67 @@ class MobiCartRepository @Inject constructor(
     suspend fun saveStaffUser(user: StaffUser): Result<String> {
         val id = user.id.ifBlank { "user-${UUID.randomUUID().toString().take(8)}" }
         return genericRepo.setDocument(Collections.USERS, id, user.copy(id = id)).map { id }
+    }
+
+    fun authorizeUserApproval(
+        actor: StaffUser?,
+        actorRole: RoleDefinition?,
+        targetBranchId: String? = null
+    ): Result<Unit> {
+        if (actor == null || !actor.isApproved()) {
+            return Result.failure(SecurityException("Unauthorized: approved Admin session required."))
+        }
+        val resolved = actorRole ?: DefaultRoles.resolveRoleForUser(actor, DefaultRoles.builtInList)
+        if (!UserRole.isAdminOrOwner(actor.role) && !UserRole.isAdminOrOwner(resolved.name)) {
+            return Result.failure(SecurityException("Only Admins or Owners can approve or reject signups."))
+        }
+        if (!targetBranchId.isNullOrBlank() &&
+            !resolved.allowsAllBranches() &&
+            actor.branchId != "ALL" &&
+            actor.branchId.isNotBlank() &&
+            (targetBranchId == "ALL" || targetBranchId != actor.branchId)
+        ) {
+            return Result.failure(SecurityException("Branch Admin can only approve users into their own branch."))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun approveUser(
+        targetUser: StaffUser,
+        assignedRole: RoleDefinition,
+        branchId: String,
+        actor: StaffUser?,
+        actorRole: RoleDefinition?
+    ): Result<StaffUser> {
+        authorizeUserApproval(actor, actorRole, branchId)
+            .onFailure { return Result.failure(it) }
+        val resolvedBranch = branchId.ifBlank {
+            if (assignedRole.allowsAllBranches()) "ALL" else actor?.branchId?.takeIf { it.isNotBlank() && it != "ALL" } ?: ""
+        }
+        val updated = targetUser.copy(
+            status = UserApprovalStatus.APPROVED,
+            role = assignedRole.name,
+            roleId = assignedRole.id,
+            branchId = resolvedBranch,
+            approvedBy = actor?.name ?: "Admin",
+            approvedAt = System.currentTimeMillis()
+        )
+        return genericRepo.setDocument(Collections.USERS, updated.id, updated).map { updated }
+    }
+
+    suspend fun rejectUser(
+        targetUser: StaffUser,
+        actor: StaffUser?,
+        actorRole: RoleDefinition?
+    ): Result<StaffUser> {
+        authorizeUserApproval(actor, actorRole)
+            .onFailure { return Result.failure(it) }
+        val updated = targetUser.copy(
+            status = UserApprovalStatus.REJECTED,
+            approvedBy = actor?.name ?: "Admin",
+            approvedAt = System.currentTimeMillis()
+        )
+        return genericRepo.setDocument(Collections.USERS, updated.id, updated).map { updated }
     }
 
     suspend fun saveDealer(dealer: Dealer): Result<String> {
@@ -542,8 +605,11 @@ class MobiCartRepository @Inject constructor(
         actorRole: RoleDefinition? = null
     ): Result<Unit> {
         if (actor != null) {
-            authorizeModule(actor, actorRole, AppModuleKey.PHONE_CHECK, PermissionAction.EDIT, device.branchId)
-                .onFailure { return Result.failure(it) }
+            val editAuth = authorizeModule(actor, actorRole, AppModuleKey.PHONE_CHECK, PermissionAction.EDIT, device.branchId)
+            val createAuth = authorizeModule(actor, actorRole, AppModuleKey.PHONE_CHECK, PermissionAction.CREATE, device.branchId)
+            if (editAuth.isFailure && createAuth.isFailure) {
+                return Result.failure(editAuth.exceptionOrNull() ?: SecurityException("Access Denied"))
+            }
         }
         val passed = report.isOverallPassed()
         val updated = device.copy(
@@ -695,6 +761,20 @@ class MobiCartRepository @Inject constructor(
     }
 
     // Follow-up & Calendar CRUD
+    private fun canCreateBuySellReminder(
+        reminder: FollowUpReminder,
+        actor: StaffUser?,
+        actorRole: RoleDefinition?
+    ): Boolean {
+        if (actor == null) return false
+        val role = actorRole ?: DefaultRoles.resolveRoleForUser(actor, DefaultRoles.builtInList)
+        return when (reminder.module) {
+            "Buy Phone" -> role.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.CREATE)
+            "Sell Phone" -> role.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.CREATE)
+            else -> false
+        }
+    }
+
     suspend fun saveFollowUp(
         reminder: FollowUpReminder,
         actor: StaffUser? = null,
@@ -703,8 +783,11 @@ class MobiCartRepository @Inject constructor(
         val isEdit = reminder.id.isNotBlank()
         if (actor != null) {
             val calAction = if (isEdit) CalendarPermissionAction.EDIT_RESCHEDULE else CalendarPermissionAction.CREATE_REMINDER
-            authorizeCalendar(actor, actorRole, calAction, reminder.branchId)
-                .onFailure { return Result.failure(it) }
+            val calAuth = authorizeCalendar(actor, actorRole, calAction, reminder.branchId)
+            val buySellAllowed = !isEdit && canCreateBuySellReminder(reminder, actor, actorRole)
+            if (calAuth.isFailure && !buySellAllowed) {
+                return Result.failure(calAuth.exceptionOrNull() ?: SecurityException("Permission denied"))
+            }
         }
         return if (!isEdit) {
             genericRepo.addDocument(Collections.FOLLOW_UPS, reminder)
@@ -719,8 +802,11 @@ class MobiCartRepository @Inject constructor(
         actorRole: RoleDefinition? = null
     ): Result<Unit> {
         if (actor != null) {
-            authorizeCalendar(actor, actorRole, CalendarPermissionAction.COMPLETE_APPROVE, reminder.branchId)
-                .onFailure { return Result.failure(it) }
+            val calAuth = authorizeCalendar(actor, actorRole, CalendarPermissionAction.COMPLETE_APPROVE, reminder.branchId)
+            val buySellAllowed = canCreateBuySellReminder(reminder, actor, actorRole)
+            if (calAuth.isFailure && !buySellAllowed) {
+                return Result.failure(calAuth.exceptionOrNull() ?: SecurityException("Permission denied"))
+            }
         }
         return genericRepo.updateDocument(
             Collections.FOLLOW_UPS,
@@ -756,6 +842,26 @@ class MobiCartRepository @Inject constructor(
 
     suspend fun saveStockAudit(record: StockAuditRecord): Result<String> =
         genericRepo.addDocument(Collections.STOCK_AUDITS, record)
+
+    suspend fun saveCashifyRate(rate: CashifyMarketRate): Result<Unit> {
+        val docId = rate.id.ifBlank {
+            "${rate.skuId.ifBlank { "sku" }}_${rate.conditionGrade.lowercase().replace(" ", "_")}"
+        }
+        return genericRepo.setDocument(Collections.CASHIFY_RATES, docId, rate.copy(id = docId))
+    }
+
+    suspend fun saveBuybackQuote(
+        quote: BuybackQuote,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<String> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.BUY_BACK_GUESS, PermissionAction.CREATE, quote.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        val docId = quote.id.ifBlank { "quote-${UUID.randomUUID().toString().take(8)}" }
+        return genericRepo.setDocument(Collections.BUYBACK_QUOTES, docId, quote.copy(id = docId)).map { docId }
+    }
 
     suspend fun resetDemoData(): Result<Unit> = genericRepo.clearLocalCache()
 

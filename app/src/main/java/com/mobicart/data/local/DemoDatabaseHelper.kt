@@ -186,11 +186,11 @@ class DemoDatabaseHelper private constructor(context: Context) :
         // 1. SHOP CONFIG
         val shopConfig = ShopConfig(
             id = "default",
-            shopName = "Bengaluru Mobile Hub",
+            shopName = "M K COMMUNICATION",
             ownerName = "Aarav Sharma",
             gstin = "29AABCM7890K1Z2",
             phone = "+91 98450 22334",
-            email = "owner@bengalurumobile.in",
+            email = "owner@mkcommunication.in",
             address = "80 Feet Road, Koramangala 4th Block, Bengaluru 560034",
             invoiceFooter = "7-Day Testing Warranty on all Grade A/B devices. Physical/liquid damage not covered.",
             staffPin = "1234",
@@ -235,8 +235,11 @@ class DemoDatabaseHelper private constructor(context: Context) :
             StaffUser("user-super", "Vikramaditya (Super Admin)", "superadmin@mobicart.in", "+91 98450 00001", UserRole.SUPER_ADMIN, DefaultRoles.superAdmin.id, "ALL", "default", "approved", "1234"),
             StaffUser("user-owner", "Aarav Sharma (Owner)", "owner@mobicart.in", "+91 98450 22334", UserRole.OWNER, DefaultRoles.owner.id, "ALL", "default", "approved", "1234"),
             StaffUser("user-admin-kora", "Neha Verma (Branch Admin)", "neha@mobicart.in", "+91 98450 22335", UserRole.ADMIN, DefaultRoles.admin.id, b1.id, "default", "approved", "1234"),
-            StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", "+91 98450 55667", UserRole.STAFF, DefaultRoles.seller.id, b2.id, "default", "approved", "1234"),
-            StaffUser("user-staff-jaya", "Kiran Rao (Seller)", "kiran@mobicart.in", "+91 98450 88990", UserRole.STAFF, DefaultRoles.seller.id, b3.id, "default", "approved", "1234")
+            StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", "+91 98450 55667", UserRole.STAFF, DefaultRoles.seller.id, b2.id, "default", UserApprovalStatus.APPROVED, "1234"),
+            StaffUser("user-staff-jaya", "Kiran Rao (Seller)", "kiran@mobicart.in", "+91 98450 88990", UserRole.STAFF, DefaultRoles.seller.id, b3.id, "default", UserApprovalStatus.APPROVED, "1234"),
+            StaffUser("user-floor-staff", "Ananya Nair (Staff)", "staff@mobicart.in", "+91 98450 77881", UserRole.FLOOR_STAFF, DefaultRoles.staff.id, b1.id, "default", UserApprovalStatus.APPROVED, "1234"),
+            StaffUser("user-cashier", "Karthik Iyer (Cashier)", "cashier@mobicart.in", "+91 98450 77882", UserRole.CASHIER, DefaultRoles.cashier.id, b1.id, "default", UserApprovalStatus.APPROVED, "1234"),
+            StaffUser("user-pending-sneha", "Sneha Patel (New Signup)", "sneha@mobicart.in", "+91 98450 99112", UserRole.FLOOR_STAFF, DefaultRoles.staff.id, "", "default", UserApprovalStatus.PENDING, "1234")
         )
         users.forEach { put(Collections.USERS, it.id, it) }
 
@@ -829,8 +832,30 @@ class DemoDatabaseHelper private constructor(context: Context) :
         )
         put(Collections.STOCK_TRANSFERS, transfer.id, transfer)
 
-        // 11. TAC CATALOG SEED
-        TacCatalog.builtInSpecs.forEach { put(Collections.TAC_CATALOG, it.tac, it) }
+        // 11. TAC CATALOG SEED & INITIAL CASHIFY RATE CACHE
+        TacCatalog.builtInSpecs.forEach { spec ->
+            put(Collections.TAC_CATALOG, spec.tac, spec)
+            val rateId = com.mobicart.util.CashifySyncEngine.cacheKey(spec.brand, spec.model, spec.storage, DeviceGrade.A)
+            put(
+                Collections.CASHIFY_RATES,
+                rateId,
+                CashifyMarketRate(
+                    id = rateId,
+                    skuId = com.mobicart.util.CashifySyncEngine.normalizeSkuId(spec.brand, spec.model, spec.storage),
+                    brand = spec.brand,
+                    model = spec.model,
+                    storage = spec.storage,
+                    conditionGrade = DeviceGrade.A,
+                    cashifySlug = com.mobicart.util.CashifySyncEngine.normalizeCashifySlug(spec.brand, spec.model, spec.storage),
+                    rateAmount = (spec.baseBuybackPrice * 1.04).coerceAtLeast(1000.0),
+                    sourceMode = CashifySourceMode.AUTO_SYNC,
+                    fetchedAt = now - 2 * oneHour,
+                    ttlExpiresAt = now + 4 * oneHour,
+                    rawPayloadHash = com.mobicart.util.CashifySyncEngine.sha256("seed:$rateId"),
+                    quoteReferenceUrl = com.mobicart.util.CashifySyncEngine.buildCashifyUrl(spec.brand, spec.model)
+                )
+            )
+        }
 
         // 12. FOLLOW-UPS & REMINDERS SEED
         val followUps = listOf(

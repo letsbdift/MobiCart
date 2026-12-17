@@ -18,6 +18,8 @@ object Collections {
     const val USERS = "users"
     const val ROLES = "roles"
     const val FOLLOW_UPS = "follow_ups"
+    const val CASHIFY_RATES = "cashify_market_rates"
+    const val BUYBACK_QUOTES = "buyback_quotes"
 }
 
 object DeviceStatus {
@@ -70,14 +72,16 @@ object UserRole {
     const val OWNER = "Owner"
     const val ADMIN = "Admin"
     const val STAFF = "Seller"
-    val ALL = listOf(SUPER_ADMIN, OWNER, ADMIN, STAFF)
+    const val FLOOR_STAFF = "Staff"
+    const val CASHIER = "Cashier"
+    val ALL = listOf(SUPER_ADMIN, OWNER, ADMIN, FLOOR_STAFF, CASHIER, STAFF)
 
     fun isAdminOrOwner(role: String?): Boolean {
         return role == SUPER_ADMIN || role == OWNER || role == ADMIN
     }
 
     fun isSeller(role: String?): Boolean {
-        return role == STAFF || role.equals("Staff", ignoreCase = true)
+        return role == STAFF
     }
 }
 
@@ -201,12 +205,36 @@ data class PhoneDevice(
     var purchasedAt: Long = System.currentTimeMillis(),
     var diagnosticPassed: Boolean = false,
     var diagnosticReport: DiagnosticReport = DiagnosticReport(),
+    var cashifyRateSnapshot: Double? = null,
+    var cashifySourceMode: String = "",
+    var cashifySyncedAt: Long = 0L,
+    var buybackQuoteId: String = "",
     var notes: String = ""
 ) {
     fun totalCost(): Double = buyPrice + repairCost
     fun netProfit(): Double = if (status == DeviceStatus.SOLD) (soldPrice - discount - totalCost()) else 0.0
-    fun displayTitle(): String = listOf(brand, model, storage).filter { it.isNotBlank() }.joinToString(" ")
+    fun displayTitle(): String = listOf<String?>(brand, model, storage)
+        .filterNotNull()
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+        .ifBlank { "Mobile Device" }
     fun readyStatusLabel(): String = if (status == DeviceStatus.IN_STOCK && (readyToSell || diagnosticPassed)) "Ready" else "Not Ready"
+
+    @Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL")
+    fun safeDiagnosticReport(): DiagnosticReport {
+        val raw: DiagnosticReport? = diagnosticReport
+        return if (raw == null) {
+            DiagnosticReport()
+        } else {
+            val safeTech: String? = raw.technicianName
+            val safeNotes: String? = raw.notes
+            raw.copy(
+                batteryHealthPercent = raw.batteryHealthPercent.coerceIn(0, 100),
+                technicianName = safeTech ?: "",
+                notes = safeNotes ?: ""
+            )
+        }
+    }
 }
 
 @IgnoreExtraProperties
@@ -355,11 +383,11 @@ data class TacSpec(
 @IgnoreExtraProperties
 data class ShopConfig(
     @DocumentId var id: String = "default",
-    var shopName: String = "Prime Mobile Store",
+    var shopName: String = "M K COMMUNICATION",
     var ownerName: String = "Store Owner",
     var gstin: String = "29AABCM1234F1Z5",
     var phone: String = "+91 98450 00111",
-    var email: String = "support@primemobile.in",
+    var email: String = "support@mkcommunication.in",
     var address: String = "MG Road, Bengaluru, Karnataka 560001",
     var invoiceFooter: String = "Thank you for your business! Warranty as per invoice terms.",
     var staffPin: String = "1234",
@@ -371,6 +399,12 @@ data class ShopConfig(
     var lastBackupAt: Long = 0L
 )
 
+object UserApprovalStatus {
+    const val PENDING = "pending"
+    const val APPROVED = "approved"
+    const val REJECTED = "rejected"
+}
+
 @IgnoreExtraProperties
 data class StaffUser(
     @DocumentId var id: String = "",
@@ -381,9 +415,29 @@ data class StaffUser(
     var roleId: String = "",
     var branchId: String = "ALL",
     var storeId: String = "default",
-    var status: String = "approved",
+    var status: String = UserApprovalStatus.APPROVED,
     var pinCode: String = "1234",
+    var approvedBy: String = "",
+    var approvedAt: Long = 0L,
     var createdAt: Long = System.currentTimeMillis()
+) {
+    fun isApproved(): Boolean = status.equals(UserApprovalStatus.APPROVED, ignoreCase = true)
+    fun isPending(): Boolean = status.equals(UserApprovalStatus.PENDING, ignoreCase = true)
+    fun isRejected(): Boolean = status.equals(UserApprovalStatus.REJECTED, ignoreCase = true)
+}
+
+object ReminderCategory {
+    const val MISSING_ACCESSORY_COLLECT = "Accessory Collect"
+    const val MISSING_ACCESSORY_HANDOVER = "Accessory Handover"
+    const val PARTIAL_PAYMENT = "Partial Payment"
+    const val FOLLOW_UP = "Follow-up"
+    val ALL = listOf(MISSING_ACCESSORY_COLLECT, MISSING_ACCESSORY_HANDOVER, PARTIAL_PAYMENT, FOLLOW_UP)
+}
+
+data class BuySellReminderDraft(
+    val category: String = ReminderCategory.FOLLOW_UP,
+    val scheduledAt: Long = System.currentTimeMillis() + 86_400_000L,
+    val notes: String = ""
 )
 
 @IgnoreExtraProperties
@@ -391,6 +445,7 @@ data class FollowUpReminder(
     @DocumentId var id: String = "",
     var branchId: String = "",
     var module: String = "General", // Buy Phone, Sell Phone, Dealer Buy, Dues Management, Partial Due Payments, KYC Register, Notifications
+    var category: String = ReminderCategory.FOLLOW_UP,
     var title: String = "",
     var partyName: String = "",
     var partyPhone: String = "",
@@ -413,4 +468,68 @@ data class CustomerSummary(
     val devicesBoughtFromCount: Int,
     val totalSpend: Double,
     val pendingDue: Double
+)
+
+object CashifySourceMode {
+    const val AUTO_SYNC = "AUTO_SYNC"
+    const val MANUAL_WEBVIEW = "MANUAL_WEBVIEW"
+    const val UNAVAILABLE = "UNAVAILABLE"
+}
+
+@IgnoreExtraProperties
+data class BuybackDeductionChecklist(
+    var screenOk: Boolean = true,
+    var bodyOk: Boolean = true,
+    var cameraOk: Boolean = true,
+    var batteryOk: Boolean = true,
+    var hasBox: Boolean = true,
+    var hasCharger: Boolean = true,
+    var hasBill: Boolean = false
+)
+
+@IgnoreExtraProperties
+data class CashifyMarketRate(
+    @DocumentId var id: String = "",
+    var skuId: String = "",
+    var brand: String = "",
+    var model: String = "",
+    var storage: String = "",
+    var conditionGrade: String = DeviceGrade.A,
+    var cashifySlug: String = "",
+    var rateAmount: Double = 0.0,
+    var sourceMode: String = CashifySourceMode.AUTO_SYNC,
+    var fetchedAt: Long = System.currentTimeMillis(),
+    var ttlExpiresAt: Long = System.currentTimeMillis() + 6 * 3_600_000L,
+    var rawPayloadHash: String = "",
+    var quoteReferenceUrl: String = "https://www.cashify.in/sell-old-mobile-phone"
+) {
+    fun isStale(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        sourceMode == CashifySourceMode.UNAVAILABLE || ttlExpiresAt < nowMillis || (nowMillis - fetchedAt) > 86_400_000L
+}
+
+@IgnoreExtraProperties
+data class BuybackQuote(
+    @DocumentId var id: String = "",
+    var branchId: String = "",
+    var deviceId: String = "",
+    var imei: String = "",
+    var brand: String = "",
+    var model: String = "",
+    var ram: String = "",
+    var storage: String = "",
+    var conditionGrade: String = DeviceGrade.A,
+    var deductionChecklist: BuybackDeductionChecklist = BuybackDeductionChecklist(),
+    var internalOfferAmount: Double = 0.0,
+    var internalPricingRuleId: String = "MK-RULE-V1",
+    var adminFloorMinSellingPrice: Double = 0.0,
+    var cashifyRateAmount: Double? = null,
+    var cashifySourceMode: String = CashifySourceMode.UNAVAILABLE,
+    var cashifySyncedAt: Long = 0L,
+    var cashifySyncedAtIso: String = "",
+    var cashifyQuoteReferenceUrl: String = "https://www.cashify.in/sell-old-mobile-phone",
+    var selectedMode: String = CashifySourceMode.AUTO_SYNC,
+    var adminOverrideAmount: Double? = null,
+    var overrideLocked: Boolean = true,
+    var capturedByUserId: String = "",
+    var createdAt: Long = System.currentTimeMillis()
 )

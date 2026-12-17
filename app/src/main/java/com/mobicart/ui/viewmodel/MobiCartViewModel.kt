@@ -12,12 +12,15 @@ import com.mobicart.data.repository.MobiCartRepository
 import com.mobicart.data.repository.StorageRepository
 import com.mobicart.ui.navigation.Routes
 import com.mobicart.util.BackupManager
+import com.mobicart.util.CashifySyncEngine
 import com.mobicart.util.Formatters
 import com.mobicart.util.GeminiModelManager
 import com.mobicart.util.ImageCompressor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import javax.inject.Inject
@@ -26,14 +29,17 @@ data class DashboardMetrics(
     val todayProfit: Double = 0.0,
     val todaySales: Double = 0.0,
     val todayPurchases: Double = 0.0,
+    val todaySoldCount: Int = 0,
     val todayCashCollection: Double = 0.0,
     val todayUpiCollection: Double = 0.0,
     val currentStockCount: Int = 0,
     val readyToSellCount: Int = 0,
     val notReadyCount: Int = 0,
     val inRepairCount: Int = 0,
+    val inStockOver30DaysCount: Int = 0,
     val soldStockCount: Int = 0,
     val stockValuation: Double = 0.0,
+    val lastSyncedAt: Long = System.currentTimeMillis(),
     val monthlyProfit: Double = 0.0,
     val monthlySales: Double = 0.0,
     val monthlySoldCount: Int = 0,
@@ -71,11 +77,22 @@ class MobiCartViewModel @Inject constructor(
     val currentUser: StateFlow<StaffUser?> = authRepo.currentStaffUser
 
     val roles: StateFlow<List<RoleDefinition>> = repo.rolesFlow
-        .map { if (it.isEmpty()) DefaultRoles.builtInList else it }
+        .map { list ->
+            if (list.isEmpty()) DefaultRoles.builtInList
+            else list + DefaultRoles.builtInList.filter { def -> list.none { it.id == def.id } }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DefaultRoles.builtInList)
 
     val staffUsers: StateFlow<List<StaffUser>> = repo.usersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val pendingUsers: StateFlow<List<StaffUser>> = staffUsers
+        .map { list -> list.filter { it.isPending() }.sortedByDescending { it.createdAt } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val pendingUserCount: StateFlow<Int> = pendingUsers
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val activeRole: StateFlow<RoleDefinition> = combine(currentUser, roles) { user, roleList ->
         DefaultRoles.resolveRoleForUser(user, roleList)
@@ -120,6 +137,13 @@ class MobiCartViewModel @Inject constructor(
     val tacSpecs: StateFlow<List<TacSpec>> = repo.tacSpecsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val cashifyRates: StateFlow<List<CashifyMarketRate>> = repo.cashifyRatesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val buybackQuotes: StateFlow<List<BuybackQuote>> = repo.buybackQuotesFlow
+        .map { it.sortedByDescending { q -> q.createdAt } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val shopConfig: StateFlow<ShopConfig> = repo.shopConfigFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShopConfig())
 
@@ -137,6 +161,12 @@ class MobiCartViewModel @Inject constructor(
     val buybackDraft: StateFlow<TacSpec?> = _buybackDraft.asStateFlow()
     private val _buybackSuggestedOffer = MutableStateFlow<Double?>(null)
     val buybackSuggestedOffer: StateFlow<Double?> = _buybackSuggestedOffer.asStateFlow()
+    private val _buybackFloorPrice = MutableStateFlow<Double?>(null)
+    val buybackFloorPrice: StateFlow<Double?> = _buybackFloorPrice.asStateFlow()
+    private val _buybackQuoteDraft = MutableStateFlow<BuybackQuote?>(null)
+    val buybackQuoteDraft: StateFlow<BuybackQuote?> = _buybackQuoteDraft.asStateFlow()
+    private val _isSyncingCashify = MutableStateFlow(false)
+    val isSyncingCashify: StateFlow<Boolean> = _isSyncingCashify.asStateFlow()
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -150,6 +180,34 @@ class MobiCartViewModel @Inject constructor(
         GeminiModelManager.init(appContext)
         viewModelScope.launch {
             authRepo.refreshProdProfileIfSignedIn()
+        }
+        // Scheduled 6-hour background Cashify sync worker for cached SKU benchmarks
+        viewModelScope.launch {
+            while (isActive) {
+                delay(10_000L)
+                if (currentUser.value != null) {
+                    val catalog = (tacSpecs.value + TacCatalog.builtInSpecs).distinctBy { it.tac }.take(5)
+                    val existing = cashifyRates.value
+                    catalog.forEach { spec ->
+                        val key = CashifySyncEngine.cacheKey(spec.brand, spec.model, spec.storage, DeviceGrade.A)
+                        val cached = existing.firstOrNull { it.id == key }
+                        if (cached == null || cached.isStale()) {
+                            val synced = CashifySyncEngine.syncRate(
+                                brand = spec.brand,
+                                model = spec.model,
+                                storage = spec.storage,
+                                grade = DeviceGrade.A,
+                                baseValue = spec.baseBuybackPrice,
+                                existingCached = cached
+                            )
+                            if (synced.rateAmount > 0.0 || cached == null) {
+                                repo.saveCashifyRate(synced)
+                            }
+                        }
+                    }
+                }
+                delay(CashifySyncEngine.CACHE_TTL_MS)
+            }
         }
         viewModelScope.launch {
             combine(currentUser, activeRole) { user, role -> user to role }.collect { (user, role) ->
@@ -189,7 +247,10 @@ class MobiCartViewModel @Inject constructor(
                 role.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)
             Routes.REPORTS -> role.hasModulePermission(AppModuleKey.DASHBOARD_ANALYTICS, PermissionAction.VIEW) && !isSellerRole.value
             Routes.SALES_HISTORY -> role.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW)
-            Routes.DEALERS_LEDGER, Routes.DUES -> role.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW)
+            Routes.DEALERS_LEDGER -> role.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) &&
+                !role.name.equals(UserRole.CASHIER, ignoreCase = true)
+            Routes.DUES -> role.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) ||
+                role.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.VIEW)
             Routes.KYC_MANAGEMENT -> role.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.VIEW)
             Routes.BUYBACK_CALC -> role.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)
             Routes.DIAGNOSTICS -> role.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
@@ -250,14 +311,123 @@ class MobiCartViewModel @Inject constructor(
         _isPinUnlocked.value = false
     }
 
-    fun setBuybackHandoff(spec: TacSpec?, offer: Double?) {
+    fun setBuybackHandoff(
+        spec: TacSpec?,
+        offer: Double?,
+        floorPrice: Double? = null,
+        quote: BuybackQuote? = null
+    ) {
         _buybackDraft.value = spec
         _buybackSuggestedOffer.value = offer
+        _buybackFloorPrice.value = floorPrice
+        _buybackQuoteDraft.value = quote
     }
 
     fun clearBuybackHandoff() {
         _buybackDraft.value = null
         _buybackSuggestedOffer.value = null
+        _buybackFloorPrice.value = null
+        _buybackQuoteDraft.value = null
+    }
+
+    fun refreshCashifyRate(spec: TacSpec, grade: String, baseValue: Double) {
+        viewModelScope.launch {
+            _isSyncingCashify.value = true
+            val key = CashifySyncEngine.cacheKey(spec.brand, spec.model, spec.storage, grade)
+            val existing = cashifyRates.value.firstOrNull { it.id == key }
+            val result = CashifySyncEngine.syncRate(
+                brand = spec.brand,
+                model = spec.model,
+                storage = spec.storage,
+                grade = grade,
+                baseValue = baseValue,
+                existingCached = existing
+            )
+            repo.saveCashifyRate(result)
+            _isSyncingCashify.value = false
+            if (result.sourceMode == CashifySourceMode.UNAVAILABLE || result.isStale()) {
+                showMessage("Live Cashify rate stale/unavailable. Use Open Cashify In-App for live quote.")
+            } else {
+                showMessage("Cashify market rate synced (${Formatters.currency(result.rateAmount)})")
+            }
+        }
+    }
+
+    fun captureWebViewCashifyQuote(
+        spec: TacSpec,
+        imei: String,
+        grade: String,
+        checklist: BuybackDeductionChecklist,
+        internalOffer: Double,
+        adminFloor: Double,
+        capturedAmount: Double,
+        referenceUrl: String,
+        onSaved: (BuybackQuote) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val key = CashifySyncEngine.cacheKey(spec.brand, spec.model, spec.storage, grade)
+            val rate = CashifyMarketRate(
+                id = key,
+                skuId = CashifySyncEngine.normalizeSkuId(spec.brand, spec.model, spec.storage),
+                brand = spec.brand,
+                model = spec.model,
+                storage = spec.storage,
+                conditionGrade = grade,
+                cashifySlug = CashifySyncEngine.normalizeCashifySlug(spec.brand, spec.model, spec.storage),
+                rateAmount = capturedAmount,
+                sourceMode = CashifySourceMode.MANUAL_WEBVIEW,
+                fetchedAt = now,
+                ttlExpiresAt = now + CashifySyncEngine.CACHE_TTL_MS,
+                rawPayloadHash = CashifySyncEngine.sha256("webview:$key:${capturedAmount.toLong()}:$now"),
+                quoteReferenceUrl = referenceUrl.ifBlank { CashifySyncEngine.CASHIFY_BASE_URL }
+            )
+            repo.saveCashifyRate(rate)
+
+            val quote = BuybackQuote(
+                branchId = activeWriteBranchId(),
+                imei = imei,
+                brand = spec.brand,
+                model = spec.model,
+                ram = spec.ram,
+                storage = spec.storage,
+                conditionGrade = grade,
+                deductionChecklist = checklist,
+                internalOfferAmount = internalOffer,
+                internalPricingRuleId = "MK-RULE-${grade.uppercase().replace(" ", "")}-V1",
+                adminFloorMinSellingPrice = adminFloor,
+                cashifyRateAmount = capturedAmount,
+                cashifySourceMode = CashifySourceMode.MANUAL_WEBVIEW,
+                cashifySyncedAt = now,
+                cashifySyncedAtIso = CashifySyncEngine.formatIsoTimestamp(now),
+                cashifyQuoteReferenceUrl = rate.quoteReferenceUrl,
+                selectedMode = CashifySourceMode.MANUAL_WEBVIEW,
+                capturedByUserId = currentUser.value?.id.orEmpty(),
+                createdAt = now
+            )
+            repo.saveBuybackQuote(quote, currentUser.value, activeRole.value)
+                .onSuccess { id ->
+                    val savedQuote = quote.copy(id = id)
+                    showMessage("Captured Cashify quote: ${Formatters.currency(capturedAmount)}")
+                    onSaved(savedQuote)
+                }
+                .onFailure {
+                    showMessage("Quote audit save note: ${it.message}")
+                    onSaved(quote)
+                }
+        }
+    }
+
+    fun saveBuybackQuoteAudit(quote: BuybackQuote, onSaved: (BuybackQuote) -> Unit = {}) {
+        viewModelScope.launch {
+            val prepared = quote.copy(
+                branchId = quote.branchId.ifBlank { activeWriteBranchId() },
+                capturedByUserId = currentUser.value?.id.orEmpty()
+            )
+            repo.saveBuybackQuote(prepared, currentUser.value, activeRole.value)
+                .onSuccess { id -> onSaved(prepared.copy(id = id)) }
+                .onFailure { onSaved(prepared) }
+        }
     }
 
     // Branch-scoped flows
@@ -302,6 +472,14 @@ class MobiCartViewModel @Inject constructor(
         val now = System.currentTimeMillis()
         list.count { !it.completed && it.scheduledAt < now }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val activeReminders: StateFlow<List<FollowUpReminder>> = followUps
+        .map { list -> list.filter { !it.completed }.sortedBy { it.scheduledAt } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeReminderCount: StateFlow<Int> = activeReminders
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val customers: StateFlow<List<CustomerSummary>> = combine(devices, ledgerEntries) { devList, ledList ->
         val map = linkedMapOf<String, CustomerSummary>()
@@ -382,9 +560,12 @@ class MobiCartViewModel @Inject constructor(
             else -> 0.0
         }
 
+        val now = System.currentTimeMillis()
+        val thirtyDaysAgo = now - 30L * 86_400_000L
         val activeStock = devList.filter { it.status != DeviceStatus.SOLD }
         val ready = devList.filter { it.status == DeviceStatus.IN_STOCK && (it.readyToSell || it.diagnosticPassed) }
         val repair = devList.filter { it.status == DeviceStatus.IN_REPAIR }
+        val aging30Plus = activeStock.count { it.purchasedAt > 0L && it.purchasedAt <= thirtyDaysAgo }
         val sold = devList.filter { it.status == DeviceStatus.SOLD }
 
         val receivables = ledList.filter { !it.settled && it.partyType == "Customer" }.sumOf { it.amount }
@@ -394,14 +575,17 @@ class MobiCartViewModel @Inject constructor(
             todayProfit = todaySalesTxns.sumOf { it.profit } + todaySims.sumOf { it.commission },
             todaySales = todaySalesTxns.sumOf { it.amount } + todaySims.sumOf { it.saleAmount },
             todayPurchases = todayBuyTxns.sumOf { it.amount },
+            todaySoldCount = todaySalesTxns.size,
             todayCashCollection = todaySalesTxns.sumOf(::cashOf) + todaySims.filter { it.paymentMode == PaymentMode.CASH }.sumOf { it.saleAmount },
             todayUpiCollection = todaySalesTxns.sumOf(::upiOf) + todaySims.filter { it.paymentMode == PaymentMode.UPI }.sumOf { it.saleAmount },
             currentStockCount = activeStock.size,
             readyToSellCount = ready.size,
             notReadyCount = (activeStock.size - ready.size).coerceAtLeast(0),
             inRepairCount = repair.size,
+            inStockOver30DaysCount = aging30Plus,
             soldStockCount = sold.size,
             stockValuation = activeStock.sumOf { it.totalCost() },
+            lastSyncedAt = now,
             monthlyProfit = monthSalesTxns.sumOf { it.profit } + monthSims.sumOf { it.commission },
             monthlySales = monthSalesTxns.sumOf { it.amount } + monthSims.sumOf { it.saleAmount },
             monthlySoldCount = monthSalesTxns.size,
@@ -457,10 +641,23 @@ class MobiCartViewModel @Inject constructor(
         }
     }
 
-    fun register(name: String, email: String, phone: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+    fun register(
+        name: String,
+        email: String,
+        phone: String,
+        pass: String,
+        requestedRole: String = UserRole.STAFF,
+        onSuccess: (StaffUser) -> Unit,
+        onError: (String) -> Unit
+    ) {
         viewModelScope.launch {
-            authRepo.register(name, email, phone, pass)
-                .onSuccess { onSuccess() }
+            authRepo.register(name, email, phone, pass, requestedRole)
+                .onSuccess { created ->
+                    if (created.isPending()) {
+                        showMessage("Signup submitted! Waiting for Admin approval.")
+                    }
+                    onSuccess(created)
+                }
                 .onFailure { onError(it.message ?: "Registration failed") }
         }
     }
@@ -537,6 +734,7 @@ class MobiCartViewModel @Inject constructor(
         device: PhoneDevice,
         followUpAt: Long? = null,
         followUpNote: String = "",
+        reminders: List<BuySellReminderDraft> = emptyList(),
         onDone: (PhoneDevice) -> Unit
     ) {
         checkPurchasePlanAllowance()?.let { msg ->
@@ -549,18 +747,36 @@ class MobiCartViewModel @Inject constructor(
             val res = repo.buyPhoneFromCustomer(prepared, currentUser.value, activeRole.value)
             res.onSuccess { id ->
                 clearBuybackHandoff()
-                if (followUpAt != null && canPerformCalendarAction(CalendarPermissionAction.CREATE_REMINDER)) {
+                val drafts = buildList {
+                    addAll(reminders)
+                    if (followUpAt != null) {
+                        add(
+                            BuySellReminderDraft(
+                                category = ReminderCategory.FOLLOW_UP,
+                                scheduledAt = followUpAt,
+                                notes = followUpNote.ifBlank { "Purchase follow-up / KYC check" }
+                            )
+                        )
+                    }
+                }
+                drafts.forEach { draft ->
+                    val prefix = when (draft.category) {
+                        ReminderCategory.MISSING_ACCESSORY_COLLECT -> "Collect Accessories"
+                        ReminderCategory.PARTIAL_PAYMENT -> "Partial Pay Balance"
+                        else -> "Follow-up"
+                    }
                     repo.saveFollowUp(
                         FollowUpReminder(
                             branchId = targetBranch,
                             module = "Buy Phone",
-                            title = "Follow-up: ${prepared.displayTitle()} (${prepared.customerName})",
+                            category = draft.category,
+                            title = "$prefix: ${prepared.displayTitle()} (${prepared.customerName})",
                             partyName = prepared.customerName,
                             partyPhone = prepared.customerPhone,
                             imei = prepared.imei,
                             referenceId = id,
-                            scheduledAt = followUpAt,
-                            notes = followUpNote.ifBlank { "Purchase follow-up / KYC check" },
+                            scheduledAt = draft.scheduledAt,
+                            notes = draft.notes,
                             createdBy = currentUser.value?.name.orEmpty()
                         ),
                         currentUser.value,
@@ -644,6 +860,7 @@ class MobiCartViewModel @Inject constructor(
         gstNumber: String,
         sellingDate: Long = System.currentTimeMillis(),
         followUpAt: Long? = null,
+        reminders: List<BuySellReminderDraft> = emptyList(),
         onSold: (Transaction) -> Unit
     ) {
         viewModelScope.launch {
@@ -667,18 +884,36 @@ class MobiCartViewModel @Inject constructor(
                 actorRole = activeRole.value
             )
             res.onSuccess { txn ->
-                if (followUpAt != null && canPerformCalendarAction(CalendarPermissionAction.CREATE_REMINDER)) {
+                val drafts = buildList {
+                    addAll(reminders)
+                    if (followUpAt != null) {
+                        add(
+                            BuySellReminderDraft(
+                                category = ReminderCategory.FOLLOW_UP,
+                                scheduledAt = followUpAt,
+                                notes = "Invoice ${txn.invoiceNumber} follow-up"
+                            )
+                        )
+                    }
+                }
+                drafts.forEach { draft ->
+                    val prefix = when (draft.category) {
+                        ReminderCategory.MISSING_ACCESSORY_HANDOVER -> "Handover Accessories"
+                        ReminderCategory.PARTIAL_PAYMENT -> "Partial Payment Due"
+                        else -> "Customer Follow-up"
+                    }
                     repo.saveFollowUp(
                         FollowUpReminder(
                             branchId = device.branchId,
                             module = "Sell Phone",
-                            title = "Customer follow-up: $customerName (${device.displayTitle()})",
+                            category = draft.category,
+                            title = "$prefix: $customerName (${device.displayTitle()})",
                             partyName = customerName,
                             partyPhone = customerPhone,
                             imei = device.imei,
                             referenceId = txn.id,
-                            scheduledAt = followUpAt,
-                            notes = "Invoice ${txn.invoiceNumber} follow-up",
+                            scheduledAt = draft.scheduledAt,
+                            notes = draft.notes.ifBlank { "Invoice ${txn.invoiceNumber}" },
                             createdBy = currentUser.value?.name.orEmpty()
                         ),
                         currentUser.value,
@@ -893,13 +1128,38 @@ class MobiCartViewModel @Inject constructor(
         }
     }
 
+    fun approvePendingUser(user: StaffUser, role: RoleDefinition, branchId: String) {
+        viewModelScope.launch {
+            repo.approveUser(user, role, branchId, currentUser.value, activeRole.value)
+                .onSuccess { updated ->
+                    showMessage("Approved ${updated.name} as ${updated.role}")
+                }
+                .onFailure { showMessage("Approval failed: ${it.message}") }
+        }
+    }
+
+    fun rejectPendingUser(user: StaffUser) {
+        viewModelScope.launch {
+            repo.rejectUser(user, currentUser.value, activeRole.value)
+                .onSuccess { updated ->
+                    showMessage("Declined signup for ${updated.name}")
+                }
+                .onFailure { showMessage("Decline failed: ${it.message}") }
+        }
+    }
+
     fun assignRoleToUser(user: StaffUser, role: RoleDefinition, branchId: String) {
         if (!UserRole.isAdminOrOwner(activeRole.value.name) || isSellerRole.value) {
             showMessage("Only Admins/Owners can assign roles.")
             return
         }
         viewModelScope.launch {
-            val updated = user.copy(role = role.name, roleId = role.id, branchId = branchId)
+            val updated = user.copy(
+                role = role.name,
+                roleId = role.id,
+                branchId = branchId,
+                status = user.status.ifBlank { UserApprovalStatus.APPROVED }
+            )
             repo.saveStaffUser(updated)
                 .onSuccess {
                     if (currentUser.value?.id == updated.id) {

@@ -1,14 +1,21 @@
 package com.mobicart
 
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.gson.Gson
 import com.mobicart.data.model.*
+import com.mobicart.data.repository.GenericRepository
 import com.mobicart.data.repository.MobiCartBackupPayload
+import com.mobicart.data.repository.MobiCartRepository
+import org.mockito.Mockito.mock
 import com.mobicart.ui.components.DateFilterState
 import com.mobicart.ui.components.DateRangePreset
 import com.mobicart.ui.components.extract15DigitImei
 import com.mobicart.util.BackupManager
+import com.mobicart.util.CashifySyncEngine
 import com.mobicart.util.ExcelXlsxExporter
 import com.mobicart.util.GeminiModelManager
 import com.mobicart.util.ImageCompressor
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -152,5 +159,191 @@ class MobiCartCoreTest {
     fun `gemini model manager ranks latest flash models highest`() {
         assertTrue(GeminiModelManager.scoreModel("gemini-2.5-flash") > GeminiModelManager.scoreModel("gemini-2.0-flash"))
         assertTrue(GeminiModelManager.scoreModel("gemini-2.0-flash") > GeminiModelManager.scoreModel("gemini-1.5-pro"))
+    }
+
+    @Test
+    fun `user signup approval authorization enforces admin role and branch bounds`() {
+        val repo = MobiCartRepository(mock(GenericRepository::class.java))
+        val pendingSignup = StaffUser(id = "u-new", name = "New User", status = UserApprovalStatus.PENDING)
+        assertTrue(pendingSignup.isPending())
+        assertFalse(pendingSignup.isApproved())
+
+        val seller = StaffUser(id = "u-seller", role = UserRole.STAFF, roleId = DefaultRoles.seller.id, branchId = "branch-indi", status = UserApprovalStatus.APPROVED)
+        assertTrue(repo.authorizeUserApproval(seller, DefaultRoles.seller, "branch-indi").isFailure)
+
+        val pendingAdmin = StaffUser(id = "u-padmin", role = UserRole.ADMIN, roleId = DefaultRoles.admin.id, branchId = "branch-kora", status = UserApprovalStatus.PENDING)
+        assertTrue(repo.authorizeUserApproval(pendingAdmin, DefaultRoles.admin, "branch-kora").isFailure)
+
+        val branchAdmin = StaffUser(id = "u-admin", role = UserRole.ADMIN, roleId = DefaultRoles.admin.id, branchId = "branch-kora", status = UserApprovalStatus.APPROVED)
+        assertTrue(repo.authorizeUserApproval(branchAdmin, DefaultRoles.admin, "branch-kora").isSuccess)
+        assertTrue(repo.authorizeUserApproval(branchAdmin, DefaultRoles.admin, "branch-indi").isFailure)
+        assertTrue(repo.authorizeUserApproval(branchAdmin, DefaultRoles.admin, "ALL").isFailure)
+
+        val owner = StaffUser(id = "u-owner", role = UserRole.OWNER, roleId = DefaultRoles.owner.id, branchId = "ALL", status = UserApprovalStatus.APPROVED)
+        assertTrue(repo.authorizeUserApproval(owner, DefaultRoles.owner, "ALL").isSuccess)
+    }
+
+    @Test
+    fun `built-in admin staff and cashier roles match role guide permissions`() {
+        val admin = DefaultRoles.admin
+        assertEquals("ASSIGNED_BRANCH_ONLY", admin.branchRestriction)
+        assertEquals("ALL_STORES", admin.storeRestriction)
+        assertTrue(admin.allowsFinancial(FinancialFieldPermission.SELLING_PRICE))
+        assertTrue(admin.allowsFinancial(FinancialFieldPermission.OUTSTANDING_DUES))
+        assertFalse(admin.allowsFinancial(FinancialFieldPermission.PURCHASE_AMOUNT))
+        assertFalse(admin.allowsFinancial(FinancialFieldPermission.PROFIT_MARGIN))
+        assertTrue(admin.calendarPermissions.allows(CalendarPermissionAction.COMPLETE_APPROVE))
+        assertFalse(admin.calendarPermissions.allows(CalendarPermissionAction.DELETE_REMINDER))
+        assertFalse(admin.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE))
+        assertTrue(admin.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.APPROVE))
+        assertFalse(admin.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.DELETE))
+
+        val staff = DefaultRoles.staff
+        assertEquals("ASSIGNED_BRANCH_ONLY", staff.branchRestriction)
+        assertEquals("ASSIGNED_STORE_ONLY", staff.storeRestriction)
+        assertFalse(UserRole.isSeller(staff.name))
+        assertTrue(staff.allowsFinancial(FinancialFieldPermission.SELLING_PRICE))
+        assertTrue(staff.allowsFinancial(FinancialFieldPermission.OUTSTANDING_DUES))
+        assertFalse(staff.allowsFinancial(FinancialFieldPermission.PURCHASE_AMOUNT))
+        assertFalse(staff.allowsFinancial(FinancialFieldPermission.PROFIT_MARGIN))
+        assertTrue(staff.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER))
+        assertTrue(staff.calendarPermissions.allows(CalendarPermissionAction.COMPLETE_APPROVE))
+        assertFalse(staff.calendarPermissions.allows(CalendarPermissionAction.EDIT_RESCHEDULE))
+        assertFalse(staff.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE))
+        assertTrue(staff.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.CREATE))
+        assertTrue(staff.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.CREATE))
+        assertTrue(staff.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW))
+        assertFalse(staff.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.CREATE))
+        assertFalse(staff.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW))
+
+        val cashier = DefaultRoles.cashier
+        assertEquals("ASSIGNED_BRANCH_ONLY", cashier.branchRestriction)
+        assertEquals("ASSIGNED_STORE_ONLY", cashier.storeRestriction)
+        assertTrue(cashier.allowsFinancial(FinancialFieldPermission.SELLING_PRICE))
+        assertTrue(cashier.allowsFinancial(FinancialFieldPermission.OUTSTANDING_DUES))
+        assertFalse(cashier.allowsFinancial(FinancialFieldPermission.PURCHASE_AMOUNT))
+        assertFalse(cashier.allowsFinancial(FinancialFieldPermission.PROFIT_MARGIN))
+        assertTrue(cashier.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR))
+        assertFalse(cashier.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER))
+        assertTrue(cashier.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.CREATE))
+        assertTrue(cashier.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.CREATE))
+        assertTrue(cashier.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW))
+        assertFalse(cashier.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW))
+    }
+
+    @Test
+    fun `phone device safely recovers from null diagnosticReport or nested map deserialization`() {
+        val gsonNullDevice = Gson().fromJson(
+            """{"id":"d-null","brand":"Apple","model":"iPhone 13","diagnosticReport":null,"imei":null}""",
+            PhoneDevice::class.java
+        )
+        val recovered = gsonNullDevice.safeDiagnosticReport()
+        assertNotNull(recovered)
+        assertEquals(13, recovered.passedCount())
+        assertEquals("Apple iPhone 13", gsonNullDevice.displayTitle())
+
+        val genericRepo = GenericRepository(mock(FirebaseFirestore::class.java), null)
+        val mapped = genericRepo.deserializeFromMap(
+            "d-map",
+            mapOf(
+                "brand" to "Samsung",
+                "model" to "S23",
+                "diagnosticReport" to mapOf(
+                    "batteryHealthPercent" to 84,
+                    "speakerOk" to false,
+                    "notes" to "Low speaker"
+                )
+            ),
+            PhoneDevice::class.java
+        )
+        assertEquals("Samsung", mapped.brand)
+        val mappedReport = mapped.safeDiagnosticReport()
+        assertEquals(84, mappedReport.batteryHealthPercent)
+        assertFalse(mappedReport.speakerOk)
+        assertEquals("Low speaker", mappedReport.notes)
+    }
+
+    @Test
+    fun `buy and sell reminders for missing accessories and partial payments save and complete for sellers`() = runBlocking {
+        var lastUpdated: FollowUpReminder? = null
+        val fakeGeneric = object : GenericRepository(mock(FirebaseFirestore::class.java), mock(android.content.Context::class.java)) {
+            override fun <T : Any> getCollectionInternal(
+                collectionPath: String,
+                clazz: Class<T>
+            ): kotlinx.coroutines.flow.Flow<List<T>> = kotlinx.coroutines.flow.emptyFlow()
+
+            override suspend fun <T : Any> addDocument(collectionPath: String, item: T): Result<String> =
+                Result.success("rem-1")
+
+            override suspend fun updateDocument(collectionPath: String, id: String, item: Any): Result<Unit> {
+                lastUpdated = item as? FollowUpReminder
+                return Result.success(Unit)
+            }
+        }
+
+        val repo = MobiCartRepository(fakeGeneric)
+        val seller = StaffUser(id = "u-s", role = UserRole.STAFF, roleId = DefaultRoles.seller.id, branchId = "branch-indi", status = UserApprovalStatus.APPROVED)
+
+        val collectRem = FollowUpReminder(
+            branchId = "branch-indi",
+            module = "Buy Phone",
+            category = ReminderCategory.MISSING_ACCESSORY_COLLECT,
+            title = "Collect Accessories: iPhone 14",
+            notes = "Collect Box & Charger"
+        )
+        assertTrue(repo.saveFollowUp(collectRem, seller, DefaultRoles.seller).isSuccess)
+
+        val handoverRem = FollowUpReminder(
+            id = "rem-1",
+            branchId = "branch-indi",
+            module = "Sell Phone",
+            category = ReminderCategory.MISSING_ACCESSORY_HANDOVER,
+            title = "Handover Accessories: iPhone 14",
+            notes = "Handover original charger"
+        )
+        assertTrue(repo.completeFollowUp(handoverRem, seller, DefaultRoles.seller).isSuccess)
+        assertTrue(lastUpdated?.completed == true)
+
+        val generalRem = FollowUpReminder(
+            branchId = "branch-indi",
+            module = "Notifications & Follow-ups",
+            category = ReminderCategory.FOLLOW_UP,
+            title = "General reminder"
+        )
+        assertTrue(repo.saveFollowUp(generalRem, seller, DefaultRoles.seller).isFailure)
+    }
+
+    @Test
+    fun `cashify sync engine normalizes slugs calculates variance validates domains and detects stale cache`() {
+        assertEquals("apple-iphone-15-pro-256-gb", CashifySyncEngine.normalizeCashifySlug("Apple", "iPhone 15 Pro", "256 GB"))
+        assertTrue(CashifySyncEngine.isAllowedCashifyUrl("https://www.cashify.in/sell-old-mobile-phone"))
+        assertTrue(CashifySyncEngine.isAllowedCashifyUrl("https://cashify.in/sell-used-phone"))
+        assertFalse(CashifySyncEngine.isAllowedCashifyUrl("https://evil.example.com/cashify.in"))
+
+        val checklist = BuybackDeductionChecklist(screenOk = true, bodyOk = true, cameraOk = true, batteryOk = true, hasBox = true, hasCharger = true, hasBill = false)
+        val offer = CashifySyncEngine.calculateInternalOffer(50000.0, 0.90, DeviceGrade.A, checklist)
+        assertEquals(45000.0, offer, 0.01)
+
+        val variance = CashifySyncEngine.computeVariance(offer, 40000.0)
+        assertNotNull(variance)
+        assertEquals(5000.0, variance!!.deltaAmount, 0.01)
+        assertTrue(variance.badgeText.startsWith("+₹5000"))
+
+        val now = 1_700_000_000_000L
+        val fresh = CashifyMarketRate(
+            id = "sku",
+            rateAmount = 42000.0,
+            sourceMode = CashifySourceMode.AUTO_SYNC,
+            fetchedAt = now - 600_000L,
+            ttlExpiresAt = now + 3_600_000L
+        )
+        assertEquals("Synced 10m ago", CashifySyncEngine.formatFreshnessLabel(fresh, now))
+
+        val stale = fresh.copy(fetchedAt = now - 25 * 3_600_000L, ttlExpiresAt = now - 1000L)
+        assertEquals("STALE (>24h)", CashifySyncEngine.formatFreshnessLabel(stale, now))
+
+        val manual = fresh.copy(sourceMode = CashifySourceMode.MANUAL_WEBVIEW, fetchedAt = now)
+        assertTrue(CashifySyncEngine.formatFreshnessLabel(manual, now).startsWith("Manual Capture"))
+        assertNull(CashifySyncEngine.parsePublicQuoteFromHtml("<html>cf-turnstile captcha</html>"))
     }
 }

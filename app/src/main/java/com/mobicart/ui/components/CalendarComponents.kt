@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.mobicart.data.model.FollowUpReminder
+import com.mobicart.data.model.ReminderCategory
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.util.Formatters
 import java.text.SimpleDateFormat
@@ -441,6 +442,125 @@ fun MonthlyCalendarGrid(
                         } else {
                             Spacer(Modifier.weight(1f))
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TransactionReminderToggleBlock(
+    title: String,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    note: String,
+    onNoteChange: (String) -> Unit,
+    noteLabel: String,
+    scheduledAt: Long?,
+    onDateTimeSelected: (Long?) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggle(!enabled) },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = enabled, onCheckedChange = onToggle)
+            Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+        }
+        if (enabled) {
+            OutlinedTextField(
+                value = note,
+                onValueChange = onNoteChange,
+                label = { Text(noteLabel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            ReusableDateTimeField(
+                label = "Reminder Date & Time *",
+                millis = scheduledAt,
+                allowClear = false,
+                onDateTimeSelected = onDateTimeSelected,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+fun ActiveNotificationCard(
+    reminder: FollowUpReminder,
+    branchLabel: String,
+    canComplete: Boolean,
+    onMarkCompleted: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val now = System.currentTimeMillis()
+    val isOverdue = !reminder.completed && reminder.scheduledAt < now
+    val catColor = when (reminder.category) {
+        ReminderCategory.MISSING_ACCESSORY_COLLECT,
+        ReminderCategory.MISSING_ACCESSORY_HANDOVER -> MobiColors.AmberWarning
+        ReminderCategory.PARTIAL_PAYMENT -> MobiColors.IndigoPrimary
+        else -> MobiColors.TealAccent
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = (if (isOverdue) MobiColors.RoseDanger else catColor).copy(alpha = 0.08f)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = catColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        "${reminder.module} • ${reminder.category}",
+                        color = catColor,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    if (isOverdue) "OVERDUE" else "Scheduled",
+                    color = if (isOverdue) MobiColors.RoseDanger else MobiColors.TealAccent,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(reminder.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "${Formatters.dateTime(reminder.scheduledAt)} • $branchLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isOverdue) MobiColors.RoseDanger else MobiColors.TextMuted
+            )
+            if (reminder.partyName.isNotBlank() || reminder.notes.isNotBlank()) {
+                Text(
+                    listOfNotNull(
+                        reminder.partyName.takeIf { it.isNotBlank() },
+                        reminder.partyPhone.takeIf { it.isNotBlank() },
+                        reminder.notes.takeIf { it.isNotBlank() }
+                    ).joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MobiColors.TextMuted
+                )
+            }
+            if (canComplete && !reminder.completed) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    FilledTonalButton(onClick = onMarkCompleted) {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Mark Completed")
                     }
                 }
             }

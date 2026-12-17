@@ -13,35 +13,63 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/roles/$(userDoc().roleId)).data;
     }
 
+    function isApproved() {
+      return isSignedIn() && userDoc().status == 'approved';
+    }
+
     function isSuperOrOwner() {
-      return isSignedIn() && (
+      return isApproved() && (
         userDoc().role == 'Super Admin' ||
         userDoc().role == 'Owner'
       );
     }
 
-    function allowedBranch(branchId) {
-      return isSuperOrOwner() ||
-        roleDoc().branchRestriction == 'ALL_BRANCHES' ||
-        userDoc().branchId == 'ALL' ||
-        userDoc().branchId == branchId;
-    }
-
-    function hasModulePerm(moduleKey, action) {
-      return isSuperOrOwner() || (
-        roleDoc().modulePermissions[moduleKey] != null &&
-        roleDoc().modulePermissions[moduleKey][action] == true
+    function isAdminOrAbove() {
+      return isApproved() && (
+        userDoc().role == 'Super Admin' ||
+        userDoc().role == 'Owner' ||
+        userDoc().role == 'Admin'
       );
     }
 
+    function allowedBranch(branchId) {
+      return isApproved() && (
+        isSuperOrOwner() ||
+        roleDoc().branchRestriction == 'ALL_BRANCHES' ||
+        userDoc().branchId == 'ALL' ||
+        userDoc().branchId == branchId
+      );
+    }
+
+    function hasModulePerm(moduleKey, action) {
+      return isApproved() && (isSuperOrOwner() || (
+        roleDoc().modulePermissions[moduleKey] != null &&
+        roleDoc().modulePermissions[moduleKey][action] == true
+      ));
+    }
+
     match /roles/{roleId} {
-      allow read: if isSignedIn();
-      allow write: if isSuperOrOwner();
+      allow read: if isApproved();
+      allow write: if isAdminOrAbove();
     }
 
     match /users/{uid} {
       allow read: if isSignedIn();
-      allow write: if isSuperOrOwner() || request.auth.uid == uid;
+      allow create: if isSignedIn() && (
+        isAdminOrAbove() ||
+        (request.auth.uid == uid && (
+          request.resource.data.status == 'pending' ||
+          (!exists(/databases/$(database)/documents/shop_config/default) && request.resource.data.role == 'Owner')
+        ))
+      );
+      allow update: if isAdminOrAbove() || (
+        isSignedIn() &&
+        request.auth.uid == uid &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.roleId == resource.data.roleId
+      );
+      allow delete: if isSuperOrOwner();
     }
 
     match /shop_config/{docId} {
@@ -82,14 +110,33 @@ service cloud.firestore {
     }
 
     match /follow_ups/{reminderId} {
-      allow read: if isSignedIn() && allowedBranch(resource.data.branchId) &&
-        roleDoc().calendarPermissions.viewCalendar == true;
-      allow create: if isSignedIn() && allowedBranch(request.resource.data.branchId) &&
-        roleDoc().calendarPermissions.createReminder == true;
-      allow update: if isSignedIn() && allowedBranch(resource.data.branchId) &&
-        (roleDoc().calendarPermissions.editReschedule == true || roleDoc().calendarPermissions.completeApprove == true);
-      allow delete: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+      allow read: if isApproved() && allowedBranch(resource.data.branchId);
+      allow create: if isApproved() && allowedBranch(request.resource.data.branchId) && (
+        roleDoc().calendarPermissions.createReminder == true ||
+        hasModulePerm('buy_phone', 'create') ||
+        hasModulePerm('sell_phone', 'create')
+      );
+      allow update: if isApproved() && allowedBranch(resource.data.branchId) && (
+        roleDoc().calendarPermissions.editReschedule == true ||
+        roleDoc().calendarPermissions.completeApprove == true ||
+        ((resource.data.module == 'Buy Phone' || resource.data.module == 'Sell Phone') &&
+          (hasModulePerm('buy_phone', 'create') || hasModulePerm('sell_phone', 'create')))
+      );
+      allow delete: if isApproved() && allowedBranch(resource.data.branchId) &&
         roleDoc().calendarPermissions.deleteReminder == true;
+    }
+
+    match /cashify_market_rates/{rateId} {
+      allow read: if isApproved();
+      allow write: if isApproved() && (isAdminOrAbove() || hasModulePerm('buy_back_guess', 'create'));
+    }
+
+    match /buyback_quotes/{quoteId} {
+      allow read: if isApproved() && allowedBranch(resource.data.branchId) &&
+        hasModulePerm('buy_back_guess', 'view');
+      allow create: if isApproved() && allowedBranch(request.resource.data.branchId) &&
+        hasModulePerm('buy_back_guess', 'create');
+      allow update: if isApproved() && isAdminOrAbove();
     }
 
     match /{document=**} {

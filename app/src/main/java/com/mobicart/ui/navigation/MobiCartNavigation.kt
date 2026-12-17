@@ -21,6 +21,7 @@ import com.mobicart.data.model.AppModuleKey
 import com.mobicart.data.model.CalendarPermissionAction
 import com.mobicart.data.model.PermissionAction
 import com.mobicart.data.model.UserRole
+import com.mobicart.ui.components.ActiveNotificationCard
 import com.mobicart.ui.components.BranchSwitcherMenu
 import com.mobicart.ui.components.StaffPinDialog
 import com.mobicart.ui.screens.accounting.*
@@ -85,11 +86,14 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     val selectedBranchId by vm.selectedBranchId.collectAsState()
     val isBranchLocked by vm.isBranchLocked.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
+    val pendingUserCount by vm.pendingUserCount.collectAsState()
+    val activeReminders by vm.activeReminders.collectAsState()
     val snackbarMessage by vm.snackbarMessage.collectAsState()
 
     var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showFeaturePicker by remember { mutableStateOf(false) }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
 
     fun requestPin(action: () -> Unit) {
         if (isSeller) {
@@ -167,9 +171,15 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
             if (!isSeller) add(NavEntry(Routes.SIM_SALE, "SIM Sales", Icons.Default.SimCard))
             if (activeRole.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW))
                 add(NavEntry(Routes.SALES_HISTORY, "Transaction History", Icons.Default.ReceiptLong))
-            if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW)) {
+            if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) &&
+                !activeRole.name.equals(UserRole.CASHIER, ignoreCase = true)
+            ) {
                 add(NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance))
-                add(NavEntry(Routes.DUES, "Dues Management", Icons.Default.AccountBalanceWallet))
+            }
+            if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) ||
+                activeRole.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.VIEW)
+            ) {
+                add(NavEntry(Routes.DUES, "Dues & Partial Payments", Icons.Default.AccountBalanceWallet))
             }
             if (!isSeller) add(NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build))
             if (activeRole.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.VIEW))
@@ -180,6 +190,58 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     add(NavEntry(Routes.ROLE_PERMISSIONS, "Roles & Permissions", Icons.Default.AdminPanelSettings))
                 }
                 add(NavEntry(Routes.MY_SHOP, "My Shop & Backup", Icons.Default.Store))
+            }
+        }
+    }
+
+    if (showNotificationsSheet) {
+        ModalBottomSheet(onDismissRequest = { showNotificationsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Active Notifications (${activeReminders.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!isSeller && activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR)) {
+                        TextButton(onClick = {
+                            showNotificationsSheet = false
+                            navigateTo(Routes.CALENDAR_FOLLOWUPS)
+                        }) { Text("Open Calendar") }
+                    }
+                }
+                if (activeReminders.isEmpty()) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "No active reminders. All accessory and payment follow-ups are completed!",
+                            modifier = Modifier.padding(16.dp),
+                            color = MobiColors.TextMuted
+                        )
+                    }
+                } else {
+                    activeReminders.forEach { rem ->
+                        val canComplete = activeRole.calendarPermissions.allows(CalendarPermissionAction.COMPLETE_APPROVE) ||
+                            (rem.module == "Buy Phone" && activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.CREATE)) ||
+                            (rem.module == "Sell Phone" && activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.CREATE))
+                        ActiveNotificationCard(
+                            reminder = rem,
+                            branchLabel = vm.branchName(rem.branchId),
+                            canComplete = canComplete,
+                            onMarkCompleted = { vm.completeFollowUp(rem) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
             }
         }
     }
@@ -218,7 +280,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
         }
     }
 
-    val drawerSections = remember(activeRole, isSeller) {
+    val drawerSections = remember(activeRole, isSeller, pendingUserCount) {
         if (isSeller) {
             listOf(
                 "Seller Operations" to listOf(
@@ -239,7 +301,13 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                             add(NavEntry(Routes.CALENDAR_FOLLOWUPS, "Calendar & Follow-ups", Icons.Default.CalendarMonth))
                         add(NavEntry(Routes.CUSTOMERS, "Customer Directory", Icons.Default.People))
                         if (UserRole.isAdminOrOwner(activeRole.name))
-                            add(NavEntry(Routes.ROLE_PERMISSIONS, "Roles & Permissions", Icons.Default.AdminPanelSettings))
+                            add(
+                                NavEntry(
+                                    Routes.ROLE_PERMISSIONS,
+                                    if (pendingUserCount > 0) "Roles & Approvals ($pendingUserCount)" else "Roles & Permissions",
+                                    Icons.Default.AdminPanelSettings
+                                )
+                            )
                         add(NavEntry(Routes.MY_SHOP, "My Shop, Backup & Plan", Icons.Default.Store))
                     }
                 )
@@ -272,8 +340,14 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         add(NavEntry(Routes.SIM_SALE, "SIM Sales Register", Icons.Default.SimCard))
                         if (activeRole.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW))
                             add(NavEntry(Routes.SALES_HISTORY, "Transaction History", Icons.Default.History))
-                        if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW)) {
+                        if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) &&
+                            !activeRole.name.equals(UserRole.CASHIER, ignoreCase = true)
+                        ) {
                             add(NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance))
+                        }
+                        if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) ||
+                            activeRole.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.VIEW)
+                        ) {
                             add(NavEntry(Routes.DUES, "Dues & Partial Payments", Icons.Default.AccountBalanceWallet))
                         }
                         add(NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build))
@@ -290,7 +364,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
             Box(Modifier.padding(padding)) {
                 LoginScreen(
                     onLogin = { email, pass, onSuccess, onError -> vm.login(email, pass, onSuccess, onError) },
-                    onRegister = { n, e, p, pw, onSuccess, onError -> vm.register(n, e, p, pw, onSuccess, onError) },
+                    onRegister = { n, e, p, pw, reqRole, onSuccess, onError -> vm.register(n, e, p, pw, reqRole, onSuccess, onError) },
                     onForgotPassword = { vm.sendPasswordReset(it) },
                     onSendOtp = { ph, act, onSent, onAuto, onErr -> vm.sendMobileOtp(ph, act, onSent, onAuto, onErr) },
                     onVerifyOtp = { ph, otp, onSuccess, onErr -> vm.verifyMobileOtp(ph, otp, onSuccess, onErr) },
@@ -381,6 +455,23 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         }
                     },
                     actions = {
+                        IconButton(onClick = { showNotificationsSheet = true }) {
+                            BadgedBox(
+                                badge = {
+                                    if (activeReminders.isNotEmpty()) {
+                                        Badge {
+                                            Text(if (activeReminders.size > 99) "99+" else activeReminders.size.toString())
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (activeReminders.isNotEmpty()) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                                    contentDescription = "Notifications",
+                                    tint = if (activeReminders.isNotEmpty()) MobiColors.AmberWarning else LocalContentColor.current
+                                )
+                            }
+                        }
                         if (!isSeller) {
                             if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR)) {
                                 IconButton(onClick = { navigateTo(Routes.CALENDAR_FOLLOWUPS) }) {
@@ -408,10 +499,15 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 )
             },
             bottomBar = {
-                NavigationBar {
+                val navColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = androidx.compose.ui.graphics.Color(0xFF134E35),
+                    selectedTextColor = androidx.compose.ui.graphics.Color(0xFF134E35),
+                    indicatorColor = androidx.compose.ui.graphics.Color(0xFFD1FAE5)
+                )
+                NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
                     if (isSeller) {
                         val sellerTabs = listOf(
-                            NavEntry(Routes.DASHBOARD, "DashBoard", Icons.Default.Home),
+                            NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Home),
                             NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
                             NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
                             NavEntry(Routes.READY_STOCK, "Stock", Icons.Default.Inventory2)
@@ -421,33 +517,38 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                                 selected = currentRoute == item.route,
                                 onClick = { navigateTo(item.route) },
                                 icon = { Icon(item.icon, contentDescription = item.label) },
-                                label = { Text(item.label) }
+                                label = { Text(item.label) },
+                                colors = navColors
                             )
                         }
                     } else {
                         NavigationBarItem(
                             selected = currentRoute == Routes.DASHBOARD,
                             onClick = { navigateTo(Routes.DASHBOARD) },
-                            icon = { Icon(Icons.Default.Home, contentDescription = "DashBoard") },
-                            label = { Text("DashBoard") }
+                            icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
+                            label = { Text("Home") },
+                            colors = navColors
                         )
                         NavigationBarItem(
                             selected = currentRoute == Routes.READY_STOCK || currentRoute == Routes.OVERALL_STOCK,
                             onClick = { navigateTo(Routes.READY_STOCK) },
                             icon = { Icon(Icons.Default.Inventory2, contentDescription = "Stock") },
-                            label = { Text("Stock") }
+                            label = { Text("Stock") },
+                            colors = navColors
                         )
                         NavigationBarItem(
                             selected = currentRoute == Routes.REPORTS,
                             onClick = { navigateTo(Routes.REPORTS) },
                             icon = { Icon(Icons.Default.Analytics, contentDescription = "Reports") },
-                            label = { Text("Reports") }
+                            label = { Text("Reports") },
+                            colors = navColors
                         )
                         NavigationBarItem(
                             selected = showFeaturePicker,
                             onClick = { showFeaturePicker = true },
                             icon = { Icon(Icons.Default.AddCircle, contentDescription = "Feature Picker") },
-                            label = { Text("Features") }
+                            label = { Text("Features") },
+                            colors = navColors
                         )
                     }
                 }
