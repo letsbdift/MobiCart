@@ -3,8 +3,8 @@
 Android (Kotlin + Jetpack Compose + Material 3 + Dagger Hilt) application supporting offline **Demo** mode (`SQLite + Gson`) and live **Prod** mode (`Firebase Auth`, `Cloud Firestore` with offline persistence, `Firebase Storage`).
 
 ## Product Flavors
-- `demo` (`com.pdevs.mobicart.demo`, `IS_DEMO = true`) — Pre-seeded multi-branch SQLite + Gson offline mode with Owner / Branch Admin / Staff role switcher.
-- `prod` (`com.pdevs.mobicart`, `IS_DEMO = false`) — Live Firebase backend (`app/google-services.json`).
+- `demo` (`com.mkcom.mobicart.demo`, `IS_DEMO = true`) — Pre-seeded multi-branch SQLite + Gson offline mode with Owner / Branch Admin / Staff role switcher.
+- `prod` (`com.mkcom.mobicart`, `IS_DEMO = false`) — Live Firebase backend (`app/google-services.json`).
 
 ## Implemented Modules (1–20)
 1. **Buy Phone (Customer Purchase)** — Customer + KYC capture, native `Bitmap` JPEG compression (~150–200 KB), payment modes & status.
