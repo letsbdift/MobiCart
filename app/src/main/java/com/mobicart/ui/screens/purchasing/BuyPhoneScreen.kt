@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +30,7 @@ import coil.compose.AsyncImage
 import com.mobicart.data.model.*
 import com.mobicart.ui.components.DropdownField
 import com.mobicart.ui.components.ImeiScannerDialog
+import com.mobicart.ui.components.PdfPreviewDialog
 import com.mobicart.ui.components.SignaturePadDialog
 import com.mobicart.ui.components.createTempCameraPhotoUri
 import com.mobicart.ui.theme.MobiColors
@@ -91,10 +93,12 @@ fun BuyPhoneScreen(
     var showSignaturePad by remember { mutableStateOf(false) }
     var tacAutoFillMsg by remember { mutableStateOf<String?>(null) }
 
-    var pendingCameraTarget by remember { mutableStateOf("device") } // "device" or "kyc"
-    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraTarget by rememberSaveable { mutableStateOf("device") } // "device" or "kyc"
+    var tempCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var purchasedDeviceForShapath by remember { mutableStateOf<PhoneDevice?>(null) }
     var shapathLang by remember { mutableStateOf(ShapathLanguage.BILINGUAL) }
+    var previewPdfUri by remember { mutableStateOf<Uri?>(null) }
+    var showMinPhotoWarning by remember { mutableStateOf(false) }
 
     fun applyImeiLookup(scanned: String) {
         imei = scanned
@@ -121,7 +125,7 @@ fun BuyPhoneScreen(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val uri = tempCameraUri
+        val uri = tempCameraUriString?.let { Uri.parse(it) }
         if (success && uri != null) {
             isCompressing = true
             scope.launch {
@@ -130,6 +134,7 @@ fun BuyPhoneScreen(
                     .onSuccess { url ->
                         if (pendingCameraTarget == "kyc") kycPhotoUrls = kycPhotoUrls + url
                         else devicePhotoUrls = devicePhotoUrls + url
+                        vm.showMessage("Photo saved (${if (pendingCameraTarget == "kyc") kycPhotoUrls.size else devicePhotoUrls.size})")
                     }
                     .onFailure { vm.showMessage("Photo save failed: ${it.message}") }
                 isCompressing = false
@@ -142,7 +147,7 @@ fun BuyPhoneScreen(
     ) { granted ->
         if (granted) {
             val uri = createTempCameraPhotoUri(context, pendingCameraTarget)
-            tempCameraUri = uri
+            tempCameraUriString = uri.toString()
             cameraLauncher.launch(uri)
         } else {
             vm.showMessage("Camera permission is needed to take direct photos.")
@@ -155,7 +160,7 @@ fun BuyPhoneScreen(
             PackageManager.PERMISSION_GRANTED
         if (granted) {
             val uri = createTempCameraPhotoUri(context, target)
-            tempCameraUri = uri
+            tempCameraUriString = uri.toString()
             cameraLauncher.launch(uri)
         } else {
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
@@ -163,29 +168,42 @@ fun BuyPhoneScreen(
     }
 
     val deviceGalleryPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
             isCompressing = true
             scope.launch {
-                vm.compressAndUploadImage(uri, "devices", imei.ifBlank { "phone" })
-                    .onSuccess { url -> devicePhotoUrls = devicePhotoUrls + url }
-                    .onFailure { vm.showMessage("Photo upload failed: ${it.message}") }
+                var added = 0
+                for (uri in uris) {
+                    vm.compressAndUploadImage(uri, "devices", imei.ifBlank { "phone" })
+                        .onSuccess { url ->
+                            devicePhotoUrls = devicePhotoUrls + url
+                            added++
+                        }
+                }
                 isCompressing = false
+                if (added > 0) vm.showMessage("Added $added photo(s) (${devicePhotoUrls.size} total)")
+                else vm.showMessage("Could not read selected image(s)")
             }
         }
     }
 
     val kycGalleryPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
             isCompressing = true
             scope.launch {
-                vm.compressAndUploadImage(uri, "kyc", imei.ifBlank { "kyc" })
-                    .onSuccess { url -> kycPhotoUrls = kycPhotoUrls + url }
-                    .onFailure { vm.showMessage("KYC photo failed: ${it.message}") }
+                var added = 0
+                for (uri in uris) {
+                    vm.compressAndUploadImage(uri, "kyc", imei.ifBlank { "kyc" })
+                        .onSuccess { url ->
+                            kycPhotoUrls = kycPhotoUrls + url
+                            added++
+                        }
+                }
                 isCompressing = false
+                if (added > 0) vm.showMessage("Added $added KYC photo(s)")
             }
         }
     }
@@ -219,6 +237,14 @@ fun BuyPhoneScreen(
         )
     }
 
+    previewPdfUri?.let { pdf ->
+        PdfPreviewDialog(
+            pdfUri = pdf,
+            title = "Shapath Patra (Seller Declaration)",
+            onDismiss = { previewPdfUri = null }
+        )
+    }
+
     // Post-purchase Shapath Patra (Seller Declaration) dialog
     purchasedDeviceForShapath?.let { dev ->
         AlertDialog(
@@ -238,18 +264,16 @@ fun BuyPhoneScreen(
                         onSelected = { shapathLang = it }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                        Button(
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 DocumentExporter.exportShapathPatraPdf(context, dev, shopConfig, shapathLang)
-                                    .onSuccess { uri ->
-                                        DocumentExporter.shareUri(context, uri, "application/pdf", "Share Shapath Patra")
-                                    }
+                                    .onSuccess { uri -> previewPdfUri = uri }
                             }
                         ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Share PDF")
+                            Text("View & Share")
                         }
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
@@ -339,7 +363,17 @@ fun BuyPhoneScreen(
                 Text("2. Phone Photos, ID Proof & Digital Signature", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 if (isCompressing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
-                Text("Mobile Photos (${devicePhotoUrls.size})", style = MaterialTheme.typography.labelMedium, color = MobiColors.TextMuted)
+                Text(
+                    "Mobile Photos (${devicePhotoUrls.size} / min 6)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (devicePhotoUrls.size >= 6) MobiColors.EmeraldSuccess else MobiColors.AmberWarning,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "Capture or multi-select Front, Back, Screen, Sides & Box (6+ photos supported)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MobiColors.TextMuted
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { launchDirectCamera("device") },
@@ -539,6 +573,82 @@ fun BuyPhoneScreen(
             }
         }
 
+    fun performPurchaseSave() {
+        val buyPrice = buyPriceText.toDoubleOrNull() ?: 0.0
+        val cashAmt = if (paymentMode == PaymentMode.SPLIT) (cashSplitText.toDoubleOrNull() ?: 0.0)
+        else if (paymentMode == PaymentMode.CASH && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
+        val upiAmt = if (paymentMode == PaymentMode.SPLIT) (upiSplitText.toDoubleOrNull() ?: 0.0)
+        else if (paymentMode == PaymentMode.UPI && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
+
+        val paidNow = when {
+            paymentMode == PaymentMode.SPLIT -> (cashAmt + upiAmt)
+            paymentStatus == PaymentStatus.PAID -> buyPrice
+            paymentStatus == PaymentStatus.DUE -> 0.0
+            else -> paidAmountText.toDoubleOrNull() ?: 0.0
+        }
+        val targetSell = targetSellText.toDoubleOrNull() ?: (buyPrice * 1.22)
+        val device = PhoneDevice(
+            branchId = vm.activeWriteBranchId(),
+            imei = imei,
+            brand = brand,
+            model = model,
+            ram = ram,
+            storage = storage,
+            color = color,
+            grade = grade,
+            status = if (runDiagPassed) DeviceStatus.IN_STOCK else DeviceStatus.IN_REPAIR,
+            readyToSell = runDiagPassed,
+            sourceType = "Customer",
+            customerName = customerName,
+            customerPhone = customerPhone,
+            customerAddress = customerAddress,
+            kycDocType = kycDocType,
+            kycDocNumber = kycDocNumber,
+            kycComplete = kycComplete,
+            kycImageUrls = kycPhotoUrls,
+            devicePhotoUrls = devicePhotoUrls,
+            sellerSignatureUrl = signatureUrl,
+            shapathGenerated = true,
+            hasBox = hasBox,
+            hasCharger = hasCharger,
+            hasBill = hasBill,
+            buyPrice = buyPrice,
+            targetSellPrice = targetSell,
+            warrantyDays = shopConfig.defaultWarrantyDays,
+            paymentMode = paymentMode,
+            paymentStatus = paymentStatus,
+            paidAmount = paidNow,
+            cashPaid = cashAmt,
+            upiPaid = upiAmt,
+            diagnosticPassed = runDiagPassed,
+            diagnosticReport = DiagnosticReport(
+                batteryHealthPercent = batteryHealth.toIntOrNull() ?: 90,
+                notes = notes
+            ),
+            notes = notes
+        )
+        vm.submitCustomerPurchase(device) { saved ->
+            purchasedDeviceForShapath = saved
+        }
+    }
+
+    if (showMinPhotoWarning) {
+        AlertDialog(
+            onDismissRequest = { showMinPhotoWarning = false },
+            title = { Text("Less than 6 Mobile Photos", fontWeight = FontWeight.Bold) },
+            text = { Text("You have uploaded ${devicePhotoUrls.size} of 6 recommended mobile photos (Front, Back, Screen, Sides, Box). Do you want to add more or save anyway?") },
+            confirmButton = {
+                Button(onClick = { showMinPhotoWarning = false }) { Text("Add More Photos") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showMinPhotoWarning = false
+                    performPurchaseSave()
+                }) { Text("Save Anyway") }
+            }
+        )
+    }
+
         Button(
             enabled = duplicateWarning == null,
             onClick = {
@@ -547,61 +657,11 @@ fun BuyPhoneScreen(
                     vm.showMessage("Please fill IMEI, Model, Seller Name, and Buy Price.")
                     return@Button
                 }
-                val cashAmt = if (paymentMode == PaymentMode.SPLIT) (cashSplitText.toDoubleOrNull() ?: 0.0)
-                else if (paymentMode == PaymentMode.CASH && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
-                val upiAmt = if (paymentMode == PaymentMode.SPLIT) (upiSplitText.toDoubleOrNull() ?: 0.0)
-                else if (paymentMode == PaymentMode.UPI && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
-
-                val paidNow = when {
-                    paymentMode == PaymentMode.SPLIT -> (cashAmt + upiAmt)
-                    paymentStatus == PaymentStatus.PAID -> buyPrice
-                    paymentStatus == PaymentStatus.DUE -> 0.0
-                    else -> paidAmountText.toDoubleOrNull() ?: 0.0
+                if (devicePhotoUrls.size < 6) {
+                    showMinPhotoWarning = true
+                    return@Button
                 }
-                val targetSell = targetSellText.toDoubleOrNull() ?: (buyPrice * 1.22)
-                val device = PhoneDevice(
-                    branchId = vm.activeWriteBranchId(),
-                    imei = imei,
-                    brand = brand,
-                    model = model,
-                    ram = ram,
-                    storage = storage,
-                    color = color,
-                    grade = grade,
-                    status = if (runDiagPassed) DeviceStatus.IN_STOCK else DeviceStatus.IN_REPAIR,
-                    readyToSell = runDiagPassed,
-                    sourceType = "Customer",
-                    customerName = customerName,
-                    customerPhone = customerPhone,
-                    customerAddress = customerAddress,
-                    kycDocType = kycDocType,
-                    kycDocNumber = kycDocNumber,
-                    kycComplete = kycComplete,
-                    kycImageUrls = kycPhotoUrls,
-                    devicePhotoUrls = devicePhotoUrls,
-                    sellerSignatureUrl = signatureUrl,
-                    shapathGenerated = true,
-                    hasBox = hasBox,
-                    hasCharger = hasCharger,
-                    hasBill = hasBill,
-                    buyPrice = buyPrice,
-                    targetSellPrice = targetSell,
-                    warrantyDays = shopConfig.defaultWarrantyDays,
-                    paymentMode = paymentMode,
-                    paymentStatus = paymentStatus,
-                    paidAmount = paidNow,
-                    cashPaid = cashAmt,
-                    upiPaid = upiAmt,
-                    diagnosticPassed = runDiagPassed,
-                    diagnosticReport = DiagnosticReport(
-                        batteryHealthPercent = batteryHealth.toIntOrNull() ?: 90,
-                        notes = notes
-                    ),
-                    notes = notes
-                )
-                vm.submitCustomerPurchase(device) { saved ->
-                    purchasedDeviceForShapath = saved
-                }
+                performPurchaseSave()
             },
             modifier = Modifier
                 .fillMaxWidth()

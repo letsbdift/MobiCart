@@ -186,11 +186,11 @@ class DemoDatabaseHelper private constructor(context: Context) :
         // 1. SHOP CONFIG
         val shopConfig = ShopConfig(
             id = "default",
-            shopName = "MobiCart Pre-Owned Hub",
+            shopName = "Bengaluru Mobile Hub",
             ownerName = "Aarav Sharma",
             gstin = "29AABCM7890K1Z2",
             phone = "+91 98450 22334",
-            email = "owner@mobicart.in",
+            email = "owner@bengalurumobile.in",
             address = "80 Feet Road, Koramangala 4th Block, Bengaluru 560034",
             invoiceFooter = "7-Day Testing Warranty on all Grade A/B devices. Physical/liquid damage not covered.",
             staffPin = "1234",

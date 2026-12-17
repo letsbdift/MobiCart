@@ -1,5 +1,6 @@
 package com.mobicart.ui.screens.reports
 
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,11 @@ fun ReportsScreen(
     val isAiLoading by vm.isAiLoading.collectAsState()
 
     var aiQuery by remember { mutableStateOf("") }
+    var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+
+    previewPdf?.let { (uri, title) ->
+        PdfPreviewDialog(pdfUri = uri, title = title, onDismiss = { previewPdf = null })
+    }
 
     Column(
         modifier = Modifier
@@ -252,25 +258,16 @@ fun ReportsScreen(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             onRequestPin {
-                                val lines = buildList {
-                                    add("Scope: ${vm.branchName(selectedBranchId)}")
-                                    add("Today Sales: ${Formatters.currency(metrics.todaySales)} | Today Profit: ${Formatters.currency(metrics.todayProfit)}")
-                                    add("Monthly Sales: ${Formatters.currency(metrics.monthlySales)} | Monthly Profit: ${Formatters.currency(metrics.monthlyProfit)}")
-                                    add("Cash (Mo): ${Formatters.currency(metrics.monthlyCashCollection)} | UPI (Mo): ${Formatters.currency(metrics.monthlyUpiCollection)}")
-                                    add("Stock Valuation: ${Formatters.currency(metrics.stockValuation)} | Remaining: ${metrics.currentStockCount} | Sold: ${metrics.soldStockCount} | Repair: ${metrics.inRepairCount}")
-                                    devices.filter { it.status != "Sold" }.forEach {
-                                        add("${it.displayTitle()} (${it.imei.takeLast(6)}) | ${it.status} | Cost ${Formatters.currency(it.totalCost())}")
-                                    }
-                                }
-                                DocumentExporter.exportLinesPdf(
-                                    context,
-                                    "MobiCart_PnL_${System.currentTimeMillis()}.pdf",
-                                    "${shopConfig.shopName} — Profit & Stock Report",
-                                    "Generated ${Formatters.dateTime(System.currentTimeMillis())}",
-                                    lines
+                                DocumentExporter.exportPnLReportTablePdf(
+                                    context = context,
+                                    shop = shopConfig,
+                                    scopeName = vm.branchName(selectedBranchId),
+                                    metrics = metrics,
+                                    branchRows = branchRows,
+                                    devices = devices
                                 ).onSuccess { uri ->
-                                    DocumentExporter.shareUri(context, uri, "application/pdf", "Share Report PDF")
-                                }
+                                    previewPdf = uri to "Profit & Stock Table Report"
+                                }.onFailure { vm.showMessage("PDF error: ${it.message}") }
                             }
                         }
                     ) {
@@ -296,13 +293,14 @@ fun ReportsScreen(
                 OutlinedButton(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        DocumentExporter.exportKycRegisterPdf(context, devices, shopConfig)
-                            .onSuccess { uri -> DocumentExporter.shareUri(context, uri, "application/pdf", "Share KYC Register PDF") }
+                        DocumentExporter.exportKycRegisterTablePdf(context, devices, shopConfig)
+                            .onSuccess { uri -> previewPdf = uri to "Customer KYC Register (Table)" }
+                            .onFailure { vm.showMessage("PDF error: ${it.message}") }
                     }
                 ) {
                     Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Export / Print KYC Register PDF")
+                    Text("View / Share KYC Register PDF")
                 }
             }
         }

@@ -1,5 +1,6 @@
 package com.mobicart.ui.screens.sales
 
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -68,6 +69,11 @@ fun SellPhoneScreen(
     var dueDaysText by remember { mutableStateOf("7") }
     var showScanner by remember { mutableStateOf(false) }
     var completedSale by remember { mutableStateOf<Pair<Transaction, PhoneDevice>?>(null) }
+    var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+
+    previewPdf?.let { (uri, title) ->
+        PdfPreviewDialog(pdfUri = uri, title = title, onDismiss = { previewPdf = null })
+    }
 
     if (showScanner) {
         ImeiScannerDialog(
@@ -122,12 +128,12 @@ fun SellPhoneScreen(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, branch, isThermal80mm = false)
-                                .onSuccess { uri -> DocumentExporter.shareUri(context, uri, "application/pdf", "Share Invoice ${txn.invoiceNumber}") }
+                                .onSuccess { uri -> previewPdf = uri to "Invoice ${txn.invoiceNumber}" }
                         }
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Share Invoice PDF")
+                        Text("View & Share Invoice PDF")
                     }
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth(),
@@ -529,6 +535,11 @@ fun SalesHistoryScreen(
 
     var search by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf(if (isSeller) TransactionType.PHONE_SALE else "All") }
+    var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+
+    previewPdf?.let { (uri, title) ->
+        PdfPreviewDialog(pdfUri = uri, title = title, onDismiss = { previewPdf = null })
+    }
 
     val filtered = remember(transactions, search, typeFilter, isSeller) {
         transactions.filter { t ->
@@ -543,11 +554,27 @@ fun SalesHistoryScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text(
-            if (isSeller) "Print / Share Invoices (${filtered.size})" else "Sales & Transaction History (${filtered.size})",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (isSeller) "Print / Share Invoices (${filtered.size})" else "Sales History (${filtered.size})",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            if (!isSeller && filtered.isNotEmpty()) {
+                FilledTonalButton(onClick = {
+                    DocumentExporter.exportSalesHistoryTablePdf(context, filtered, shopConfig)
+                        .onSuccess { uri -> previewPdf = uri to "Sales Register (Table PDF)" }
+                }) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("PDF")
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = search,
@@ -599,8 +626,8 @@ fun SalesHistoryScreen(
                                 }) { Text("Print 80mm") }
                                 TextButton(onClick = {
                                     DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = false)
-                                        .onSuccess { uri -> DocumentExporter.shareUri(context, uri, "application/pdf", "Share Invoice ${txn.invoiceNumber}") }
-                                }) { Text("Share PDF") }
+                                        .onSuccess { uri -> previewPdf = uri to "Invoice ${txn.invoiceNumber}" }
+                                }) { Text("View / Share PDF") }
                                 TextButton(onClick = {
                                     DocumentExporter.shareText(context, DocumentExporter.buildSaleBillWhatsAppText(txn, dev, shopConfig), "WhatsApp Bill")
                                 }) { Text("WhatsApp") }

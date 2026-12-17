@@ -3,7 +3,9 @@ package com.mobicart.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -12,11 +14,10 @@ import kotlin.math.roundToInt
 
 /**
  * Native Android on-device Bitmap image compressor targeting ~150-200 KB JPEG output
- * without any third-party compression SDKs.
+ * without third-party compression SDKs. Supports ImageDecoder (API 28+) and BitmapFactory fallback.
  */
 object ImageCompressor {
-    const val TARGET_MAX_BYTES = 195 * 1024 // ~195 KB (within 150-200 KB target)
-    const val TARGET_MIN_BYTES = 140 * 1024
+    const val TARGET_MAX_BYTES = 195 * 1024
     const val MAX_DIMENSION_PX = 1280
 
     fun computeTargetDimensions(width: Int, height: Int, maxDimension: Int = MAX_DIMENSION_PX): Pair<Int, Int> {
@@ -34,29 +35,28 @@ object ImageCompressor {
         maxBytes: Int = TARGET_MAX_BYTES
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         try {
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: return@withContext Result.failure(IllegalStateException("Unable to read image URI"))
-
-            val largest = max(boundsOpts.outWidth, boundsOpts.outHeight)
-            var sampleSize = 1
-            while (largest / sampleSize > MAX_DIMENSION_PX * 2) {
-                sampleSize *= 2
-            }
-
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: return@withContext Result.failure(IllegalStateException("Failed to decode image"))
-
-            val (tw, th) = computeTargetDimensions(decoded.width, decoded.height)
-            val scaled = if (decoded.width != tw || decoded.height != th) {
-                Bitmap.createScaledBitmap(decoded, tw, th, true).also {
-                    if (it != decoded) decoded.recycle()
+            val rawBitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val source = ImageDecoder.createSource(context.contentResolver, uri)
+                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val (tw, th) = computeTargetDimensions(info.size.width, info.size.height)
+                        decoder.setTargetSize(tw, th)
+                    }
+                } catch (_: Throwable) {
+                    decodeViaBitmapFactory(context, uri)
                 }
             } else {
-                decoded
+                decodeViaBitmapFactory(context, uri)
+            }
+
+            val (tw, th) = computeTargetDimensions(rawBitmap.width, rawBitmap.height)
+            val scaled = if (rawBitmap.width != tw || rawBitmap.height != th) {
+                Bitmap.createScaledBitmap(rawBitmap, tw, th, true).also {
+                    if (it != rawBitmap) rawBitmap.recycle()
+                }
+            } else {
+                rawBitmap
             }
 
             val bytes = compressBitmapToTarget(scaled, maxBytes)
@@ -65,6 +65,22 @@ object ImageCompressor {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun decodeViaBitmapFactory(context: Context, uri: Uri): Bitmap {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        val largest = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        var sampleSize = 1
+        while (largest / sampleSize > MAX_DIMENSION_PX * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: throw IllegalStateException("Unable to decode selected image")
     }
 
     fun compressBitmapToTarget(bitmap: Bitmap, maxBytes: Int = TARGET_MAX_BYTES): ByteArray {

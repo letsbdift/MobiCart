@@ -2,6 +2,7 @@ package com.mobicart.ui.navigation
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -79,6 +80,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
 
     var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showFeaturePicker by remember { mutableStateOf(false) }
 
     fun requestPin(action: () -> Unit) {
         if (isSeller) {
@@ -119,50 +121,101 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route?.substringBefore("?") ?: startRoute
 
-    // Seller sees ONLY daily operations: Home, Buy, Sell, Stock
-    val bottomItems = remember(isSeller) {
-        if (isSeller) {
-            listOf(
-                NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Home),
-                NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
-                NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
-                NavEntry(Routes.READY_STOCK, "Stock", Icons.Default.Inventory2)
-            )
-        } else {
-            listOf(
-                NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Home),
-                NavEntry(Routes.REPORTS, "Reports", Icons.Default.Analytics),
-                NavEntry(Routes.READY_STOCK, "Stock", Icons.Default.Inventory2),
-                NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
-                NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale)
-            )
+    // Seller role restricted strictly to Buy, Sell, and Stock Viewing
+    val sellerAllowedRoutes = remember {
+        setOf(Routes.DASHBOARD, Routes.BUY_PHONE, Routes.SELL_PHONE, Routes.READY_STOCK)
+    }
+
+    fun navigateTo(route: String) {
+        val baseRoute = route.substringBefore("?")
+        if (isSeller && baseRoute !in sellerAllowedRoutes) {
+            vm.showMessage("Seller role has access only to Buy, Sell, and View Stock.")
+            return
+        }
+        scope.launch { drawerState.close() }
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    val featurePickerEntries = remember {
+        listOf(
+            NavEntry(Routes.BUY_PHONE, "Buy Phone", Icons.Default.AddShoppingCart),
+            NavEntry(Routes.SELL_PHONE, "Sell Phone", Icons.Default.PointOfSale),
+            NavEntry(Routes.OVERALL_STOCK, "Overall Stock", Icons.Default.Smartphone),
+            NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping),
+            NavEntry(Routes.BUYBACK_CALC, "BuyBackCalculator", Icons.Default.Calculate),
+            NavEntry(Routes.DIAGNOSTICS, "PhoneCheck", Icons.Default.FactCheck),
+            NavEntry(Routes.DEALER_GRADING, "Dealer Grading", Icons.Default.Grade),
+            NavEntry(Routes.STOCK_AUDIT, "Stock Audit", Icons.Default.QrCodeScanner),
+            NavEntry(Routes.SIM_SALE, "SIM Sales", Icons.Default.SimCard),
+            NavEntry(Routes.SALES_HISTORY, "Sales & Invoices", Icons.Default.ReceiptLong),
+            NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance),
+            NavEntry(Routes.DUES, "Dues", Icons.Default.AccountBalanceWallet),
+            NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build),
+            NavEntry(Routes.KYC_MANAGEMENT, "KYC Register", Icons.Default.Badge),
+            NavEntry(Routes.CUSTOMERS, "Customers", Icons.Default.People),
+            NavEntry(Routes.MY_SHOP, "My Shop & Backup", Icons.Default.Store)
+        )
+    }
+
+    if (showFeaturePicker && !isSeller) {
+        ModalBottomSheet(onDismissRequest = { showFeaturePicker = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Feature Picker (+)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                featurePickerEntries.chunked(2).forEach { pair ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { entry ->
+                            OutlinedButton(
+                                onClick = {
+                                    showFeaturePicker = false
+                                    navigateTo(entry.route)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(entry.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(entry.label, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
         }
     }
 
     val drawerSections = remember(isSeller) {
         if (isSeller) {
             listOf(
-                "Daily Operations" to listOf(
-                    NavEntry(Routes.DASHBOARD, "Home", Icons.Default.Home),
-                    NavEntry(Routes.BUY_PHONE, "Buy Mobile", Icons.Default.AddShoppingCart),
-                    NavEntry(Routes.SELL_PHONE, "Sell Mobile", Icons.Default.PointOfSale),
-                    NavEntry(Routes.READY_STOCK, "View Stock", Icons.Default.Inventory2),
-                    NavEntry(Routes.SALES_HISTORY, "Print / Generate Invoice", Icons.Default.ReceiptLong)
+                "Seller Operations" to listOf(
+                    NavEntry(Routes.DASHBOARD, "DashBoard", Icons.Default.Home),
+                    NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
+                    NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
+                    NavEntry(Routes.READY_STOCK, "Stock", Icons.Default.Inventory2)
                 )
             )
         } else {
             listOf(
                 "Workspace & Reports" to listOf(
-                    NavEntry(Routes.DASHBOARD, "Dashboard", Icons.Default.Home),
-                    NavEntry(Routes.REPORTS, "Reports & Analytics", Icons.Default.Analytics),
+                    NavEntry(Routes.DASHBOARD, "DashBoard", Icons.Default.Home),
+                    NavEntry(Routes.REPORTS, "Reports", Icons.Default.Analytics),
                     NavEntry(Routes.CUSTOMERS, "Customer Directory", Icons.Default.People),
                     NavEntry(Routes.MY_SHOP, "My Shop, Backup & Plan", Icons.Default.Store)
                 ),
                 "Purchasing & Diagnostics" to listOf(
-                    NavEntry(Routes.BUY_PHONE, "Buy Phone (1-Min Flow)", Icons.Default.AddShoppingCart),
+                    NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
                     NavEntry(Routes.DEALER_BUY, "Dealer Buy (Bulk B2B)", Icons.Default.LocalShipping),
-                    NavEntry(Routes.BUYBACK_CALC, "Buyback Calculator", Icons.Default.Calculate),
-                    NavEntry(Routes.DIAGNOSTICS, "Phone Check (Diagnostics)", Icons.Default.FactCheck)
+                    NavEntry(Routes.BUYBACK_CALC, "BuyBackCalculator", Icons.Default.Calculate),
+                    NavEntry(Routes.DIAGNOSTICS, "PhoneCheck", Icons.Default.FactCheck)
                 ),
                 "Stock & Grading" to listOf(
                     NavEntry(Routes.READY_STOCK, "Ready to Sell & Share", Icons.Default.Inventory2),
@@ -171,7 +224,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     NavEntry(Routes.STOCK_AUDIT, "Stock Audit (IMEI Scan)", Icons.Default.QrCodeScanner)
                 ),
                 "Sales & Billing" to listOf(
-                    NavEntry(Routes.SELL_PHONE, "Sell Phone & Invoice", Icons.Default.PointOfSale),
+                    NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
                     NavEntry(Routes.SIM_SALE, "SIM Sales Register", Icons.Default.SimCard),
                     NavEntry(Routes.SALES_HISTORY, "Sales & Invoices", Icons.Default.History)
                 ),
@@ -182,13 +235,6 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     NavEntry(Routes.KYC_MANAGEMENT, "KYC Register", Icons.Default.Badge)
                 )
             )
-        }
-    }
-
-    fun navigateTo(route: String) {
-        scope.launch { drawerState.close() }
-        navController.navigate(route) {
-            launchSingleTop = true
         }
     }
 
@@ -311,12 +357,46 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
             },
             bottomBar = {
                 NavigationBar {
-                    bottomItems.forEach { item ->
+                    if (isSeller) {
+                        val sellerTabs = listOf(
+                            NavEntry(Routes.DASHBOARD, "DashBoard", Icons.Default.Home),
+                            NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
+                            NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
+                            NavEntry(Routes.READY_STOCK, "Stock", Icons.Default.Inventory2)
+                        )
+                        sellerTabs.forEach { item ->
+                            NavigationBarItem(
+                                selected = currentRoute == item.route,
+                                onClick = { navigateTo(item.route) },
+                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                label = { Text(item.label) }
+                            )
+                        }
+                    } else {
+                        // Sticky Footer: DashBoard >> Stock >> Reports >> FeaturePicker(+) Button
                         NavigationBarItem(
-                            selected = currentRoute == item.route,
-                            onClick = { navigateTo(item.route) },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
-                            label = { Text(item.label) }
+                            selected = currentRoute == Routes.DASHBOARD,
+                            onClick = { navigateTo(Routes.DASHBOARD) },
+                            icon = { Icon(Icons.Default.Home, contentDescription = "DashBoard") },
+                            label = { Text("DashBoard") }
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.READY_STOCK || currentRoute == Routes.OVERALL_STOCK,
+                            onClick = { navigateTo(Routes.READY_STOCK) },
+                            icon = { Icon(Icons.Default.Inventory2, contentDescription = "Stock") },
+                            label = { Text("Stock") }
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.REPORTS,
+                            onClick = { navigateTo(Routes.REPORTS) },
+                            icon = { Icon(Icons.Default.Analytics, contentDescription = "Reports") },
+                            label = { Text("Reports") }
+                        )
+                        NavigationBarItem(
+                            selected = showFeaturePicker,
+                            onClick = { showFeaturePicker = true },
+                            icon = { Icon(Icons.Default.AddCircle, contentDescription = "Feature Picker") },
+                            label = { Text("Features") }
                         )
                     }
                 }

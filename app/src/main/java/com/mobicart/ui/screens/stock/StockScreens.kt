@@ -1,5 +1,6 @@
 package com.mobicart.ui.screens.stock
 
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -42,6 +43,11 @@ fun ReadyStockScreen(
     var selectedGrade by remember { mutableStateOf("All") }
     var readyFilter by remember { mutableStateOf("Ready") } // "Ready", "Not Ready", "All"
     var showShareDialog by remember { mutableStateOf(false) }
+    var previewPdfUri by remember { mutableStateOf<Uri?>(null) }
+
+    previewPdfUri?.let { uri ->
+        PdfPreviewDialog(pdfUri = uri, title = "Ready to Sell Stock (Table PDF)", onDismiss = { previewPdfUri = null })
+    }
 
     val activeStock = remember(devices) { devices.filter { it.status != DeviceStatus.SOLD } }
     val filtered = remember(activeStock, search, selectedGrade, readyFilter) {
@@ -95,14 +101,12 @@ fun ReadyStockScreen(
                 OutlinedButton(onClick = {
                     showShareDialog = false
                     DocumentExporter.exportReadyStockTablePdf(context, filtered, shopConfig)
-                        .onSuccess { uri ->
-                            DocumentExporter.shareUri(context, uri, "application/pdf", "Share Stock PDF")
-                        }
+                        .onSuccess { uri -> previewPdfUri = uri }
                         .onFailure { vm.showMessage("PDF error: ${it.message}") }
                 }) {
                     Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("PDF List")
+                    Text("View / Share PDF")
                 }
             }
         )

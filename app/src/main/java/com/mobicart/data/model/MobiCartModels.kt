@@ -349,13 +349,13 @@ data class TacSpec(
 @IgnoreExtraProperties
 data class ShopConfig(
     @DocumentId var id: String = "default",
-    var shopName: String = "MobiCart Retail & Buyback",
+    var shopName: String = "Prime Mobile Store",
     var ownerName: String = "Store Owner",
     var gstin: String = "29AABCM1234F1Z5",
     var phone: String = "+91 98450 00111",
-    var email: String = "support@mobicart.in",
+    var email: String = "support@primemobile.in",
     var address: String = "MG Road, Bengaluru, Karnataka 560001",
-    var invoiceFooter: String = "Thank you for choosing MobiCart! Warranty as per invoice terms.",
+    var invoiceFooter: String = "Thank you for your business! Warranty as per invoice terms.",
     var staffPin: String = "1234",
     var defaultWarrantyDays: Int = 7,
     var defaultPrintFormat: String = "A4", // "A4" or "Thermal 80mm"

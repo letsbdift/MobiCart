@@ -20,6 +20,8 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import com.mobicart.data.model.*
+import com.mobicart.ui.viewmodel.BranchMetricRow
+import com.mobicart.ui.viewmodel.DashboardMetrics
 import java.io.File
 import java.io.FileOutputStream
 import java.text.NumberFormat
@@ -49,6 +51,15 @@ object Formatters {
 }
 
 object DocumentExporter {
+
+    private fun storeTitle(shop: ShopConfig, branch: Branch? = null): String {
+        val raw = shop.shopName.trim()
+        return if (raw.isNotBlank() && !raw.equals("MobiCart", ignoreCase = true)) {
+            raw
+        } else {
+            branch?.name?.ifBlank { "My Mobile Store" } ?: "My Mobile Store"
+        }
+    }
 
     private fun getReportFile(context: Context, fileName: String): File {
         val dir = File(context.cacheDir, "reports").apply { mkdirs() }
@@ -84,9 +95,6 @@ object DocumentExporter {
         context.startActivity(chooser)
     }
 
-    /**
-     * Launches Android system PrintManager for Thermal 80mm or A4 PDF printing.
-     */
     fun printPdfUri(context: Context, pdfUri: Uri, jobName: String) {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
         val adapter = object : PrintDocumentAdapter() {
@@ -129,7 +137,7 @@ object DocumentExporter {
     }
 
     /**
-     * Generates simple & professional Retail Invoice in A4 (595x842) or Thermal 80mm (226x640) format.
+     * Retail Invoice in A4 or Thermal 80mm Table format using Store Name (never AppName).
      */
     fun exportSaleInvoicePdf(
         context: Context,
@@ -141,6 +149,7 @@ object DocumentExporter {
     ): Result<Uri> {
         return try {
             val doc = PdfDocument()
+            val storeName = storeTitle(shop, branch)
             val gst = txn.gstNumber.ifBlank { branch?.gstin?.ifBlank { shop.gstin } ?: shop.gstin }
             val modelName = device?.let { "${it.brand} ${it.model}".trim() } ?: txn.itemTitle
             val storage = device?.storage ?: "-"
@@ -155,8 +164,8 @@ object DocumentExporter {
                 val bPaint = Paint().apply { color = Color.BLACK; textSize = 8.5f }
                 val lineP = Paint().apply { color = Color.GRAY; strokeWidth = 0.8f }
                 var y = 20f
-                c.drawText(shop.shopName.take(28), 10f, y, hPaint); y += 13f
-                c.drawText(branch?.name ?: "Main Branch", 10f, y, bPaint); y += 11f
+                c.drawText(storeName.take(28), 10f, y, hPaint); y += 13f
+                c.drawText(branch?.name ?: "Main Store", 10f, y, bPaint); y += 11f
                 if (gst.isNotBlank()) { c.drawText("GSTIN: $gst", 10f, y, bPaint); y += 11f }
                 c.drawText("Ph: ${shop.phone}", 10f, y, bPaint); y += 12f
                 c.drawLine(10f, y, 216f, y, lineP); y += 14f
@@ -197,65 +206,65 @@ object DocumentExporter {
                 }
                 val titlePaint = Paint().apply {
                     color = Color.BLACK
-                    textSize = 13f
+                    textSize = 12f
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 }
-                val bodyPaint = Paint().apply {
-                    color = Color.DKGRAY
-                    textSize = 11f
-                }
-                val linePaint = Paint().apply { color = Color.LTGRAY; strokeWidth = 1f }
+                val bodyPaint = Paint().apply { color = Color.DKGRAY; textSize = 10.5f }
+                val headerBg = Paint().apply { color = Color.rgb(30, 58, 138) }
+                val headerTxt = Paint().apply { color = Color.WHITE; textSize = 10f; typeface = Typeface.DEFAULT_BOLD }
+                val borderP = Paint().apply { color = Color.rgb(203, 213, 225); strokeWidth = 1f; style = Paint.Style.STROKE }
 
-                var y = 48f
-                c.drawText(shop.shopName, 40f, y, headerPaint); y += 18f
-                c.drawText("Branch: ${branch?.name ?: txn.branchId} | Ph: ${branch?.phone?.ifBlank { shop.phone } ?: shop.phone}", 40f, y, bodyPaint); y += 15f
-                if (gst.isNotBlank()) { c.drawText("GSTIN: $gst", 40f, y, bodyPaint); y += 15f }
-                c.drawText(branch?.address?.ifBlank { shop.address } ?: shop.address, 40f, y, bodyPaint); y += 18f
-                c.drawLine(40f, y, 555f, y, linePaint); y += 24f
+                var y = 46f
+                c.drawText(storeName, 36f, y, headerPaint); y += 18f
+                c.drawText("Branch: ${branch?.name ?: txn.branchId} | Ph: ${branch?.phone?.ifBlank { shop.phone } ?: shop.phone}", 36f, y, bodyPaint); y += 15f
+                if (gst.isNotBlank()) { c.drawText("GSTIN: $gst", 36f, y, bodyPaint); y += 15f }
+                c.drawText(branch?.address?.ifBlank { shop.address } ?: shop.address, 36f, y, bodyPaint); y += 22f
 
-                c.drawText("MOBILE RETAIL INVOICE", 40f, y, titlePaint)
-                c.drawText("Invoice #: ${txn.invoiceNumber}", 360f, y, titlePaint); y += 18f
-                c.drawText("Date: ${Formatters.dateTime(txn.timestamp)}", 40f, y, bodyPaint)
-                c.drawText("Warranty: $warranty Days", 360f, y, bodyPaint); y += 24f
+                // Invoice meta box
+                c.drawRect(36f, y, 559f, y + 54f, borderP)
+                c.drawText("RETAIL INVOICE", 46f, y + 18f, titlePaint)
+                c.drawText("Invoice #: ${txn.invoiceNumber}", 360f, y + 18f, titlePaint)
+                c.drawText("Customer: ${txn.partyName} (${txn.partyPhone})", 46f, y + 34f, bodyPaint)
+                c.drawText("Date: ${Formatters.dateTime(txn.timestamp)}", 360f, y + 34f, bodyPaint)
+                c.drawText("Warranty: $warranty Days", 46f, y + 48f, bodyPaint)
+                c.drawText("Payment: ${txn.paymentMode} (${txn.paymentStatus})", 360f, y + 48f, bodyPaint)
+                y += 74f
 
-                c.drawText("Customer Name: ${txn.partyName}", 40f, y, titlePaint); y += 16f
-                c.drawText("Mobile Number: ${txn.partyPhone}", 40f, y, bodyPaint); y += 22f
-                c.drawLine(40f, y, 555f, y, linePaint); y += 22f
-
-                // Clean column-wise item block
-                c.drawText("Model Name", 40f, y, titlePaint)
-                c.drawText("RAM / Storage", 220f, y, titlePaint)
-                c.drawText("IMEI Number", 335f, y, titlePaint)
-                c.drawText("Price", 490f, y, titlePaint)
-                y += 18f
-
-                c.drawText(modelName.take(26), 40f, y, bodyPaint)
-                c.drawText("$ram / $storage", 220f, y, bodyPaint)
-                c.drawText(txn.imei, 335f, y, bodyPaint)
-                c.drawText(Formatters.currency(txn.amount + txn.discount), 490f, y, bodyPaint)
+                // Item Table
+                c.drawRect(36f, y, 559f, y + 22f, headerBg)
+                c.drawText("Model Name", 44f, y + 15f, headerTxt)
+                c.drawText("RAM / Storage", 215f, y + 15f, headerTxt)
+                c.drawText("IMEI Number", 320f, y + 15f, headerTxt)
+                c.drawText("Selling Price", 468f, y + 15f, headerTxt)
                 y += 22f
 
-                if (txn.discount > 0) {
-                    c.drawText("Discount", 360f, y, bodyPaint)
-                    c.drawText("- ${Formatters.currency(txn.discount)}", 490f, y, bodyPaint)
-                    y += 18f
-                }
-                c.drawLine(40f, y, 555f, y, linePaint); y += 22f
+                c.drawRect(36f, y, 559f, y + 26f, borderP)
+                c.drawText(modelName.take(26), 44f, y + 17f, bodyPaint)
+                c.drawText("$ram / $storage", 215f, y + 17f, bodyPaint)
+                c.drawText(txn.imei, 320f, y + 17f, bodyPaint)
+                c.drawText(Formatters.currency(txn.amount + txn.discount), 468f, y + 17f, bodyPaint)
+                y += 40f
 
-                c.drawText("Selling Price (Net)", 40f, y, titlePaint)
-                c.drawText(Formatters.currency(txn.amount), 490f, y, titlePaint); y += 18f
-                c.drawText("Payment Mode: ${txn.paymentMode} (${txn.paymentStatus})", 40f, y, bodyPaint)
-                c.drawText("Paid: ${Formatters.currency(txn.paidAmount)}", 490f, y, bodyPaint); y += 16f
-                if (txn.cashAmount > 0 || txn.upiAmount > 0) {
-                    c.drawText("Split Breakdown — Cash: ${Formatters.currency(txn.cashAmount)} | UPI: ${Formatters.currency(txn.upiAmount)}", 40f, y, bodyPaint); y += 16f
+                // Summary Table
+                val summaryRows = buildList {
+                    if (txn.discount > 0) add("Discount" to "- ${Formatters.currency(txn.discount)}")
+                    add("Net Payable Amount" to Formatters.currency(txn.amount))
+                    add("Paid Amount" to Formatters.currency(txn.paidAmount))
+                    if (txn.cashAmount > 0 || txn.upiAmount > 0) {
+                        add("Split Payment (Cash / UPI)" to "${Formatters.currency(txn.cashAmount)} / ${Formatters.currency(txn.upiAmount)}")
+                    }
+                    if (txn.dueAmount > 0) add("Balance Due" to Formatters.currency(txn.dueAmount))
                 }
-                if (txn.dueAmount > 0) {
-                    c.drawText("Balance Due: ${Formatters.currency(txn.dueAmount)}", 40f, y, titlePaint); y += 18f
+                summaryRows.forEach { (k, v) ->
+                    c.drawRect(300f, y, 559f, y + 22f, borderP)
+                    c.drawText(k, 308f, y + 15f, if (k.startsWith("Net")) titlePaint else bodyPaint)
+                    c.drawText(v, 468f, y + 15f, if (k.startsWith("Net")) titlePaint else bodyPaint)
+                    y += 22f
                 }
 
                 y = 740f
-                c.drawLine(40f, y, 555f, y, linePaint); y += 18f
-                drawWrappedText(c, shop.invoiceFooter, 40f, y, 515, 10f, Color.DKGRAY)
+                c.drawLine(36f, y, 559f, y, borderP); y += 18f
+                drawWrappedText(c, shop.invoiceFooter, 36f, y, 523, 10f, Color.DKGRAY)
                 doc.finishPage(page)
             }
 
@@ -270,7 +279,7 @@ object DocumentExporter {
     }
 
     /**
-     * Generates a clean, column-wise Ready-to-Sell PDF Stock List with exact columns:
+     * Column-wise Ready-to-Sell PDF Stock List:
      * IMEI Number | Model Name | Storage | RAM | Selling Price
      */
     fun exportReadyStockTablePdf(
@@ -278,56 +287,135 @@ object DocumentExporter {
         devices: List<PhoneDevice>,
         shop: ShopConfig
     ): Result<Uri> {
+        val headers = listOf("IMEI Number", "Model Name", "Storage", "RAM", "Selling Price")
+        val colX = listOf(34f, 152f, 340f, 415f, 482f)
+        val rows = devices.map { d ->
+            listOf(
+                d.imei.take(16),
+                "${d.brand} ${d.model}".trim().take(28),
+                d.storage,
+                d.ram,
+                Formatters.currency(d.targetSellPrice)
+            )
+        }
+        return exportSingleTablePdf(
+            context = context,
+            fileName = "ReadyStock_${System.currentTimeMillis()}.pdf",
+            title = "${storeTitle(shop)} — Ready to Sell Stock (${devices.size})",
+            subtitle = "Generated: ${Formatters.dateTime(System.currentTimeMillis())} | Ph: ${shop.phone}",
+            headers = headers,
+            colX = colX,
+            rows = rows
+        )
+    }
+
+    /**
+     * Full P&L, Cash/UPI, Branch Comparison, and Inventory Valuation PDF in clean Table format.
+     */
+    fun exportPnLReportTablePdf(
+        context: Context,
+        shop: ShopConfig,
+        scopeName: String,
+        metrics: DashboardMetrics,
+        branchRows: List<BranchMetricRow>,
+        devices: List<PhoneDevice>
+    ): Result<Uri> {
         return try {
             val doc = PdfDocument()
-            val titlePaint = Paint().apply {
-                color = Color.rgb(30, 58, 138)
-                textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
-            }
-            val subPaint = Paint().apply { color = Color.GRAY; textSize = 9.5f }
-            val headerBgPaint = Paint().apply { color = Color.rgb(30, 58, 138) }
-            val headerTextPaint = Paint().apply { color = Color.WHITE; textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD }
-            val rowPaint = Paint().apply { color = Color.BLACK; textSize = 9.2f }
-            val gridPaint = Paint().apply { color = Color.rgb(226, 232, 240); strokeWidth = 0.8f }
+            val titleP = Paint().apply { color = Color.rgb(30, 58, 138); textSize = 15f; typeface = Typeface.DEFAULT_BOLD }
+            val subP = Paint().apply { color = Color.GRAY; textSize = 9.5f }
+            val secP = Paint().apply { color = Color.BLACK; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD }
+            val hdrBg = Paint().apply { color = Color.rgb(30, 58, 138) }
+            val hdrTxt = Paint().apply { color = Color.WHITE; textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD }
+            val rowTxt = Paint().apply { color = Color.BLACK; textSize = 9f }
+            val borderP = Paint().apply { color = Color.rgb(203, 213, 225); strokeWidth = 0.8f; style = Paint.Style.STROKE }
 
-            val colX = floatArrayOf(34f, 152f, 340f, 415f, 482f)
             var pageNum = 1
             var page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
             var c = page.canvas
+            c.drawText("${storeTitle(shop)} — Profit & Stock Report", 32f, 38f, titleP)
+            c.drawText("Scope: $scopeName | Generated: ${Formatters.dateTime(System.currentTimeMillis())}", 32f, 54f, subP)
+            var y = 74f
 
-            fun drawHeader(canvas: android.graphics.Canvas): Float {
-                canvas.drawText("${shop.shopName} — Ready to Sell Stock (${devices.size})", 34f, 38f, titlePaint)
-                canvas.drawText("Generated: ${Formatters.dateTime(System.currentTimeMillis())} | Ph: ${shop.phone}", 34f, 54f, subPaint)
-                canvas.drawRect(30f, 64f, 565f, 84f, headerBgPaint)
-                canvas.drawText("IMEI Number", colX[0], 77f, headerTextPaint)
-                canvas.drawText("Model Name", colX[1], 77f, headerTextPaint)
-                canvas.drawText("Storage", colX[2], 77f, headerTextPaint)
-                canvas.drawText("RAM", colX[3], 77f, headerTextPaint)
-                canvas.drawText("Selling Price", colX[4], 77f, headerTextPaint)
-                return 100f
-            }
-
-            var y = drawHeader(c)
-            devices.forEach { d ->
-                if (y > 805f) {
+            fun newPageIfNeeded(needed: Float) {
+                if (y + needed > 805f) {
                     doc.finishPage(page)
                     pageNum++
                     page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
                     c = page.canvas
-                    y = drawHeader(c)
+                    y = 42f
                 }
-                c.drawText(d.imei.take(16), colX[0], y, rowPaint)
-                c.drawText("${d.brand} ${d.model}".trim().take(28), colX[1], y, rowPaint)
-                c.drawText(d.storage, colX[2], y, rowPaint)
-                c.drawText(d.ram, colX[3], y, rowPaint)
-                c.drawText(Formatters.currency(d.targetSellPrice), colX[4], y, rowPaint)
-                c.drawLine(30f, y + 5f, 565f, y + 5f, gridPaint)
-                y += 18f
             }
-            doc.finishPage(page)
 
-            val file = getReportFile(context, "MobiCart_ReadyStock_${System.currentTimeMillis()}.pdf")
+            fun drawTableSection(secTitle: String, headers: List<String>, colX: List<Float>, rows: List<List<String>>) {
+                newPageIfNeeded(60f)
+                c.drawText(secTitle, 32f, y, secP); y += 8f
+                c.drawRect(30f, y, 565f, y + 20f, hdrBg)
+                headers.forEachIndexed { idx, h -> c.drawText(h, colX[idx], y + 14f, hdrTxt) }
+                y += 20f
+
+                rows.forEach { row ->
+                    if (y > 802f) {
+                        doc.finishPage(page)
+                        pageNum++
+                        page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+                        c = page.canvas
+                        y = 42f
+                        c.drawRect(30f, y, 565f, y + 20f, hdrBg)
+                        headers.forEachIndexed { idx, h -> c.drawText(h, colX[idx], y + 14f, hdrTxt) }
+                        y += 20f
+                    }
+                    c.drawRect(30f, y, 565f, y + 18f, borderP)
+                    row.forEachIndexed { idx, cell -> c.drawText(cell, colX[idx], y + 13f, rowTxt) }
+                    y += 18f
+                }
+                y += 14f
+            }
+
+            drawTableSection(
+                "1. Financial & Stock Summary",
+                listOf("Metric", "Value", "Metric", "Value"),
+                listOf(36f, 175f, 300f, 445f),
+                listOf(
+                    listOf("Today's Sales", Formatters.currency(metrics.todaySales), "Today's Profit", Formatters.currency(metrics.todayProfit)),
+                    listOf("Monthly Sales", Formatters.currency(metrics.monthlySales), "Monthly Profit", Formatters.currency(metrics.monthlyProfit)),
+                    listOf("Today Cash / UPI", "${Formatters.currency(metrics.todayCashCollection)} / ${Formatters.currency(metrics.todayUpiCollection)}", "Monthly Cash / UPI", "${Formatters.currency(metrics.monthlyCashCollection)} / ${Formatters.currency(metrics.monthlyUpiCollection)}"),
+                    listOf("Remaining Stock", "${metrics.currentStockCount} Units", "Sold Stock", "${metrics.soldStockCount} Units"),
+                    listOf("Under Repair", "${metrics.inRepairCount} Units", "Stock Valuation", Formatters.currency(metrics.stockValuation)),
+                    listOf("Customer Dues", Formatters.currency(metrics.receivableDues), "Dealer Payables", Formatters.currency(metrics.payableDues))
+                )
+            )
+
+            if (branchRows.isNotEmpty()) {
+                drawTableSection(
+                    "2. Branch Comparison",
+                    listOf("Branch", "Active Stock", "Total Sales", "Total Profit"),
+                    listOf(36f, 240f, 340f, 460f),
+                    branchRows.map {
+                        listOf(it.branchName.take(28), "${it.stockCount} Units", Formatters.currency(it.salesTotal), Formatters.currency(it.profitTotal))
+                    }
+                )
+            }
+
+            val activeDevs = devices.filter { it.status != DeviceStatus.SOLD }
+            drawTableSection(
+                "3. Inventory Valuation (${activeDevs.size} Active Units)",
+                listOf("IMEI", "Model", "Status", "Grade", "Unit Cost", "Sell Price"),
+                listOf(34f, 140f, 285f, 360f, 425f, 498f),
+                activeDevs.map { d ->
+                    listOf(
+                        d.imei.take(15),
+                        "${d.brand} ${d.model}".trim().take(22),
+                        d.status,
+                        d.grade,
+                        Formatters.currency(d.totalCost()),
+                        Formatters.currency(d.targetSellPrice)
+                    )
+                }
+            )
+
+            doc.finishPage(page)
+            val file = getReportFile(context, "PnL_Report_${System.currentTimeMillis()}.pdf")
             FileOutputStream(file).use { doc.writeTo(it) }
             doc.close()
             Result.success(uriForFile(context, file))
@@ -337,7 +425,109 @@ object DocumentExporter {
     }
 
     /**
-     * Generates Shapath Patra (Seller Declaration) PDF in Hindi, English, or Bilingual.
+     * KYC Register PDF in clean Table format.
+     */
+    fun exportKycRegisterTablePdf(context: Context, devices: List<PhoneDevice>, shop: ShopConfig): Result<Uri> {
+        val kycList = devices.filter { it.sourceType == "Customer" }
+        return exportSingleTablePdf(
+            context = context,
+            fileName = "KYC_Register_${System.currentTimeMillis()}.pdf",
+            title = "${storeTitle(shop)} — Customer KYC Register (${kycList.size})",
+            subtitle = "Generated: ${Formatters.dateTime(System.currentTimeMillis())}",
+            headers = listOf("Customer & Mobile", "ID Proof", "Model", "IMEI Number", "Status"),
+            colX = listOf(34f, 175f, 285f, 390f, 505f),
+            rows = kycList.map { d ->
+                listOf(
+                    "${d.customerName.take(16)} (${d.customerPhone.takeLast(10)})",
+                    "${d.kycDocType}: ${d.kycDocNumber.take(12)}",
+                    "${d.brand} ${d.model}".take(16),
+                    d.imei.take(15),
+                    if (d.kycComplete) "Verified" else "Pending"
+                )
+            }
+        )
+    }
+
+    /**
+     * Sales & Transactions Table PDF.
+     */
+    fun exportSalesHistoryTablePdf(context: Context, transactions: List<Transaction>, shop: ShopConfig): Result<Uri> {
+        return exportSingleTablePdf(
+            context = context,
+            fileName = "Sales_Register_${System.currentTimeMillis()}.pdf",
+            title = "${storeTitle(shop)} — Sales & Transaction Register (${transactions.size})",
+            subtitle = "Generated: ${Formatters.dateTime(System.currentTimeMillis())}",
+            headers = listOf("Invoice #", "Type", "Model / Item", "Party", "Amount", "Mode"),
+            colX = listOf(34f, 125f, 205f, 335f, 435f, 505f),
+            rows = transactions.map { t ->
+                listOf(
+                    t.invoiceNumber.take(14),
+                    t.type.take(12),
+                    t.itemTitle.take(20),
+                    t.partyName.take(16),
+                    Formatters.currency(t.amount),
+                    t.paymentMode.take(9)
+                )
+            }
+        )
+    }
+
+    private fun exportSingleTablePdf(
+        context: Context,
+        fileName: String,
+        title: String,
+        subtitle: String,
+        headers: List<String>,
+        colX: List<Float>,
+        rows: List<List<String>>
+    ): Result<Uri> {
+        return try {
+            val doc = PdfDocument()
+            val titleP = Paint().apply { color = Color.rgb(30, 58, 138); textSize = 15f; typeface = Typeface.DEFAULT_BOLD }
+            val subP = Paint().apply { color = Color.GRAY; textSize = 9.5f }
+            val hdrBg = Paint().apply { color = Color.rgb(30, 58, 138) }
+            val hdrTxt = Paint().apply { color = Color.WHITE; textSize = 9.2f; typeface = Typeface.DEFAULT_BOLD }
+            val rowTxt = Paint().apply { color = Color.BLACK; textSize = 8.8f }
+            val borderP = Paint().apply { color = Color.rgb(203, 213, 225); strokeWidth = 0.8f; style = Paint.Style.STROKE }
+
+            var pageNum = 1
+            var page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+            var c = page.canvas
+
+            fun drawHeader(canvas: android.graphics.Canvas): Float {
+                canvas.drawText(title, 32f, 38f, titleP)
+                canvas.drawText(subtitle, 32f, 54f, subP)
+                canvas.drawRect(30f, 64f, 565f, 84f, hdrBg)
+                headers.forEachIndexed { idx, h -> canvas.drawText(h, colX[idx], 77f, hdrTxt) }
+                return 84f
+            }
+
+            var y = drawHeader(c)
+            rows.forEach { row ->
+                if (y > 802f) {
+                    doc.finishPage(page)
+                    pageNum++
+                    page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+                    c = page.canvas
+                    y = drawHeader(c)
+                }
+                c.drawRect(30f, y, 565f, y + 19f, borderP)
+                row.forEachIndexed { idx, cell -> c.drawText(cell, colX[idx], y + 13f, rowTxt) }
+                y += 19f
+            }
+            doc.finishPage(page)
+
+            val file = getReportFile(context, fileName)
+            FileOutputStream(file).use { doc.writeTo(it) }
+            doc.close()
+            Result.success(uriForFile(context, file))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Shapath Patra (Seller Declaration) PDF in Table + Declaration format using Store Name.
      */
     fun exportShapathPatraPdf(
         context: Context,
@@ -347,41 +537,47 @@ object DocumentExporter {
     ): Result<Uri> {
         return try {
             val doc = PdfDocument()
+            val storeName = storeTitle(shop)
             val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
             val c = page.canvas
             val headerPaint = Paint().apply {
                 color = Color.rgb(30, 58, 138)
-                textSize = 17f
+                textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
             }
-            val subPaint = Paint().apply { color = Color.DKGRAY; textSize = 11f }
+            val subPaint = Paint().apply { color = Color.DKGRAY; textSize = 10.5f }
+            val boldPaint = Paint().apply { color = Color.BLACK; textSize = 10f; typeface = Typeface.DEFAULT_BOLD }
+            val borderP = Paint().apply { color = Color.rgb(203, 213, 225); strokeWidth = 0.8f; style = Paint.Style.STROKE }
 
-            var y = 44f
-            c.drawText("SHAPATH PATRA / शपथ पत्र (SELLER DECLARATION)", 40f, y, headerPaint); y += 20f
-            c.drawText("${shop.shopName} | Ph: ${shop.phone}", 40f, y, subPaint); y += 16f
-            c.drawText("Date: ${Formatters.dateTime(device.purchasedAt)}", 40f, y, subPaint); y += 24f
+            var y = 42f
+            c.drawText("SHAPATH PATRA / शपथ पत्र (SELLER DECLARATION)", 36f, y, headerPaint); y += 18f
+            c.drawText("$storeName | Ph: ${shop.phone} | Date: ${Formatters.dateTime(device.purchasedAt)}", 36f, y, subPaint); y += 18f
 
-            val details = """
-Seller Name (विक्रेता का नाम): ${device.customerName}
-Mobile Number (मोबाइल नंबर): ${device.customerPhone}
-Address (पता): ${device.customerAddress.ifBlank { "N/A" }}
-ID Proof (${device.kycDocType}): ${device.kycDocNumber.ifBlank { "Verified" }}
-
-Device Details (मोबाइल विवरण):
-Brand & Model: ${device.brand} ${device.model} (${device.ram} / ${device.storage}, ${device.color})
-IMEI Number: ${device.imei}
-Purchase Amount (खरीद मूल्य): ${Formatters.currency(device.buyPrice)} (${device.paymentMode})
-            """.trimIndent()
-            y += drawWrappedText(c, details, 40f, y, 515, 11f, Color.BLACK) + 18f
+            val tableRows = listOf(
+                "Seller Name (विक्रेता)" to device.customerName,
+                "Mobile Number (मोबाइल)" to device.customerPhone,
+                "Address (पता)" to device.customerAddress.ifBlank { "-" },
+                "ID Proof (${device.kycDocType})" to device.kycDocNumber.ifBlank { "Verified" },
+                "Device Model" to "${device.brand} ${device.model} (${device.ram}/${device.storage}, ${device.color})",
+                "IMEI Number" to device.imei,
+                "Purchase Amount" to "${Formatters.currency(device.buyPrice)} (${device.paymentMode})"
+            )
+            tableRows.forEach { (k, v) ->
+                c.drawRect(36f, y, 559f, y + 20f, borderP)
+                c.drawText(k, 44f, y + 14f, boldPaint)
+                c.drawText(v, 220f, y + 14f, subPaint)
+                y += 20f
+            }
+            y += 18f
 
             val englishDecl = """
 DECLARATION (ENGLISH):
-I, ${device.customerName}, hereby declare that the above mobile phone bearing IMEI ${device.imei} is my bonafide personal property, is not stolen, lost, financed under any active EMI/lock, or involved in any illegal activity. I am selling it voluntarily to ${shop.shopName} with full ownership rights and valid KYC. I accept full legal responsibility if any ownership dispute arises in the future.
+I, ${device.customerName}, hereby declare that the above mobile phone bearing IMEI ${device.imei} is my bonafide personal property, is not stolen, lost, financed under any active EMI/lock, or involved in any illegal activity. I am selling it voluntarily to $storeName with full ownership rights and valid KYC. I accept full legal responsibility if any ownership dispute arises in the future.
             """.trimIndent()
 
             val hindiDecl = """
 शपथ पत्र / घोषणा (हिंदी):
-मैं, ${device.customerName}, एतद्द्वारा सत्यनिष्ठा से घोषणा करता/करती हूँ कि उपरोक्त मोबाइल फोन (IMEI: ${device.imei}) मेरी वैध व्यक्तिगत संपत्ति है। यह फोन चोरी का नहीं है, किसी ईएमआई/फाइनेंस या कानूनी विवाद में नहीं है। मैं इसे स्वेच्छा से अपने वैध केवाईसी दस्तावेज़ों के साथ ${shop.shopName} को बेच रहा/रही हूँ। भविष्य में किसी भी स्वामित्व विवाद की पूर्ण कानूनी जिम्मेदारी मेरी होगी।
+मैं, ${device.customerName}, एतद्द्वारा सत्यनिष्ठा से घोषणा करता/करती हूँ कि उपरोक्त मोबाइल फोन (IMEI: ${device.imei}) मेरी वैध व्यक्तिगत संपत्ति है। यह फोन चोरी का नहीं है, किसी ईएमआई/फाइनेंस या कानूनी विवाद में नहीं है। मैं इसे स्वेच्छा से अपने वैध केवाईसी दस्तावेज़ों के साथ $storeName को बेच रहा/रही हूँ। भविष्य में किसी भी स्वामित्व विवाद की पूर्ण कानूनी जिम्मेदारी मेरी होगी।
             """.trimIndent()
 
             val bodyText = when (language) {
@@ -389,72 +585,13 @@ I, ${device.customerName}, hereby declare that the above mobile phone bearing IM
                 ShapathLanguage.HINDI -> hindiDecl
                 else -> "$hindiDecl\n\n$englishDecl"
             }
-            y += drawWrappedText(c, bodyText, 40f, y, 515, 11f, Color.DKGRAY) + 48f
+            y += drawWrappedText(c, bodyText, 36f, y, 523, 10.5f, Color.DKGRAY) + 48f
 
-            c.drawText("Seller Signature (विक्रेता हस्ताक्षर): _______________________", 40f, y.coerceAtMost(760f), subPaint)
+            c.drawText("Seller Signature (विक्रेता हस्ताक्षर): _______________________", 36f, y.coerceAtMost(760f), subPaint)
             c.drawText("Authorized Store Sign: ___________________", 340f, y.coerceAtMost(760f), subPaint)
 
             doc.finishPage(page)
             val file = getReportFile(context, "ShapathPatra_${device.imei.takeLast(6)}_${System.currentTimeMillis()}.pdf")
-            FileOutputStream(file).use { doc.writeTo(it) }
-            doc.close()
-            Result.success(uriForFile(context, file))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    fun exportKycRegisterPdf(context: Context, devices: List<PhoneDevice>, shop: ShopConfig): Result<Uri> {
-        val kycList = devices.filter { it.sourceType == "Customer" }
-        return exportLinesPdf(
-            context = context,
-            fileName = "MobiCart_KYC_Register_${System.currentTimeMillis()}.pdf",
-            title = "${shop.shopName} — Customer KYC Register (${kycList.size})",
-            subtitle = "Generated ${Formatters.dateTime(System.currentTimeMillis())}",
-            lines = kycList.mapIndexed { idx, d ->
-                "${idx + 1}. ${d.customerName} (${d.customerPhone}) | ${d.kycDocType}: ${d.kycDocNumber.ifBlank { "-" }} | ${d.brand} ${d.model} | IMEI ${d.imei} | ${if (d.kycComplete) "Verified" else "Pending"}"
-            }
-        )
-    }
-
-    fun exportLinesPdf(
-        context: Context,
-        fileName: String,
-        title: String,
-        subtitle: String,
-        lines: List<String>
-    ): Result<Uri> {
-        return try {
-            val doc = PdfDocument()
-            val headerPaint = Paint().apply {
-                color = Color.rgb(30, 58, 138)
-                textSize = 16f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val subPaint = Paint().apply { color = Color.GRAY; textSize = 10f }
-            val rowPaint = Paint().apply { color = Color.BLACK; textSize = 9.5f }
-
-            var pageNum = 1
-            var page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
-            var canvas = page.canvas
-            canvas.drawText(title, 36f, 44f, headerPaint)
-            canvas.drawText(subtitle, 36f, 60f, subPaint)
-            var y = 86f
-
-            for (line in lines) {
-                if (y > 800f) {
-                    doc.finishPage(page)
-                    pageNum++
-                    page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
-                    canvas = page.canvas
-                    y = 48f
-                }
-                canvas.drawText(line.take(96), 36f, y, rowPaint)
-                y += 16f
-            }
-            doc.finishPage(page)
-
-            val file = getReportFile(context, fileName)
             FileOutputStream(file).use { doc.writeTo(it) }
             doc.close()
             Result.success(uriForFile(context, file))
@@ -480,15 +617,18 @@ I, ${device.customerName}, hereby declare that the above mobile phone bearing IM
                     t.invoiceNumber, Formatters.dateTime(t.timestamp), t.branchId, t.type,
                     t.itemTitle, t.imei, t.partyName, t.partyPhone, t.amount.toString()
                 )
-                val tail = listOf(t.paidAmount.toString(), t.dueAmount.toString(), t.paymentMode, t.paymentStatus)
                 val row = if (includeCostAndProfit) {
-                    base + listOf(t.costBasis.toString(), t.profit.toString(), t.paidAmount.toString(), t.cashAmount.toString(), t.upiAmount.toString(), t.dueAmount.toString(), t.paymentMode, t.paymentStatus)
+                    base + listOf(
+                        t.costBasis.toString(), t.profit.toString(), t.paidAmount.toString(),
+                        t.cashAmount.toString(), t.upiAmount.toString(), t.dueAmount.toString(),
+                        t.paymentMode, t.paymentStatus
+                    )
                 } else {
-                    base + tail
+                    base + listOf(t.paidAmount.toString(), t.dueAmount.toString(), t.paymentMode, t.paymentStatus)
                 }
                 sb.appendLine(row.joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" })
             }
-            val file = getReportFile(context, "MobiCart_Report_${System.currentTimeMillis()}.csv")
+            val file = getReportFile(context, "Report_${System.currentTimeMillis()}.csv")
             file.writeText(sb.toString())
             Result.success(uriForFile(context, file))
         } catch (e: Exception) {
@@ -497,11 +637,12 @@ I, ${device.customerName}, hereby declare that the above mobile phone bearing IM
     }
 
     fun buildSaleBillWhatsAppText(txn: Transaction, device: PhoneDevice?, shop: ShopConfig): String {
+        val storeName = storeTitle(shop)
         val model = device?.let { "${it.brand} ${it.model}".trim() } ?: txn.itemTitle
         val ramStorage = device?.let { "${it.ram} / ${it.storage}" } ?: "-"
         val warranty = if (txn.warrantyDays > 0) txn.warrantyDays else shop.defaultWarrantyDays
         return buildString {
-            appendLine("*${shop.shopName} — Tax Invoice*")
+            appendLine("*$storeName — Retail Invoice*")
             if (shop.gstin.isNotBlank()) appendLine("GSTIN: ${shop.gstin}")
             appendLine("Invoice #: *${txn.invoiceNumber}* | Date: ${Formatters.dateTime(txn.timestamp)}")
             appendLine("Customer: ${txn.partyName} (${txn.partyPhone})")

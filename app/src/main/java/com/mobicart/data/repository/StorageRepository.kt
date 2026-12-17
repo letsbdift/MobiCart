@@ -21,6 +21,10 @@ open class StorageRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
 
+    /**
+     * Always persists the compressed JPEG locally first so photos never fail to save,
+     * and uploads to Firebase Storage when running in live Prod mode with valid Firebase config.
+     */
     open suspend fun uploadCompressedImage(
         bytes: ByteArray,
         folder: String,
@@ -33,16 +37,18 @@ open class StorageRepository @Inject constructor(
         val safePrefix = fileNamePrefix.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
         val fileName = "${safePrefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg"
 
+        val localUriString = try {
+            val dir = File(context.filesDir, "mobicart_media/$safeFolder").apply { mkdirs() }
+            val outFile = File(dir, fileName)
+            outFile.writeBytes(bytes)
+            Uri.fromFile(outFile).toString()
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Local media write failed", e)
+            return@withContext Result.failure(e)
+        }
+
         if (BuildConfig.IS_DEMO) {
-            return@withContext try {
-                val dir = File(context.filesDir, "mobicart_media/$safeFolder").apply { mkdirs() }
-                val outFile = File(dir, fileName)
-                outFile.writeBytes(bytes)
-                Result.success(Uri.fromFile(outFile).toString())
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Demo local media write failed", e)
-                Result.failure(e)
-            }
+            return@withContext Result.success(localUriString)
         }
 
         return@withContext try {
@@ -51,9 +57,10 @@ open class StorageRepository @Inject constructor(
             storageRef.putBytes(bytes).await()
             val url = storageRef.downloadUrl.await().toString()
             Result.success(url)
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Firebase Storage upload failed", e)
-            Result.failure(e)
+        } catch (e: Throwable) {
+            // Graceful fallback to compressed local file URI if Firebase Storage is offline or unconfigured
+            AppLogger.w(TAG, "Firebase Storage unavailable (${e.message}); using local compressed file", e)
+            Result.success(localUriString)
         }
     }
 }
