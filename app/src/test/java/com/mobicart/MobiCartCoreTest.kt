@@ -2,9 +2,12 @@ package com.mobicart
 
 import com.mobicart.data.model.*
 import com.mobicart.data.repository.MobiCartBackupPayload
+import com.mobicart.ui.components.DateFilterState
+import com.mobicart.ui.components.DateRangePreset
 import com.mobicart.ui.components.extract15DigitImei
 import com.mobicart.util.BackupManager
 import com.mobicart.util.ExcelXlsxExporter
+import com.mobicart.util.GeminiModelManager
 import com.mobicart.util.ImageCompressor
 import org.junit.Assert.*
 import org.junit.Test
@@ -111,11 +114,43 @@ class MobiCartCoreTest {
     }
 
     @Test
-    fun `user roles classify sellers vs admins accurately`() {
-        assertTrue(UserRole.isSeller(UserRole.STAFF))
-        assertFalse(UserRole.isSeller(UserRole.ADMIN))
-        assertTrue(UserRole.isAdminOrOwner(UserRole.SUPER_ADMIN))
-        assertTrue(UserRole.isAdminOrOwner(UserRole.OWNER))
-        assertTrue(UserRole.isAdminOrOwner(UserRole.ADMIN))
+    fun `rbac role permissions restrict seller and support custom roles`() {
+        val sellerRole = DefaultRoles.seller
+        assertTrue(sellerRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.CREATE))
+        assertTrue(sellerRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.CREATE))
+        assertTrue(sellerRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW))
+        assertFalse(sellerRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.DELETE))
+        assertFalse(sellerRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW))
+        assertFalse(sellerRole.allowsFinancial(FinancialFieldPermission.PROFIT_MARGIN))
+        assertFalse(sellerRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER))
+
+        val customCashier = RoleDefinition(
+            id = "role-cashier",
+            name = "Cashier",
+            modulePermissions = mapOf(
+                AppModuleKey.PARTIAL_DUE_PAYMENTS.key to ModulePermissionSet.viewAndCreate()
+            ),
+            calendarPermissions = CalendarPermissions(viewCalendar = true, createReminder = true)
+        )
+        assertTrue(customCashier.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.CREATE))
+        assertFalse(customCashier.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.APPROVE))
+        assertTrue(customCashier.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER))
+        assertFalse(customCashier.calendarPermissions.allows(CalendarPermissionAction.DELETE_REMINDER))
+    }
+
+    @Test
+    fun `date filter state evaluates today yesterday and custom bounds`() {
+        val now = 1_700_000_000_000L
+        val oneDay = 86_400_000L
+        assertTrue(DateFilterState(DateRangePreset.TODAY).matches(now, now))
+        assertFalse(DateFilterState(DateRangePreset.TODAY).matches(now - 2 * oneDay, now))
+        assertTrue(DateFilterState(DateRangePreset.YESTERDAY).matches(now - oneDay, now))
+        assertTrue(DateFilterState(DateRangePreset.ALL).matches(now - 30 * oneDay, now))
+    }
+
+    @Test
+    fun `gemini model manager ranks latest flash models highest`() {
+        assertTrue(GeminiModelManager.scoreModel("gemini-2.5-flash") > GeminiModelManager.scoreModel("gemini-2.0-flash"))
+        assertTrue(GeminiModelManager.scoreModel("gemini-2.0-flash") > GeminiModelManager.scoreModel("gemini-1.5-pro"))
     }
 }

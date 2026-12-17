@@ -18,6 +18,8 @@ import com.mobicart.data.model.*
 import com.mobicart.ui.components.DropdownField
 import com.mobicart.ui.components.GradeBadge
 import com.mobicart.ui.components.ImeiScannerDialog
+import com.mobicart.ui.components.ReusableDateField
+import com.mobicart.ui.components.ReusableDateTimeField
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
 import com.mobicart.util.Formatters
@@ -47,6 +49,11 @@ fun DealerBuyScreen(
     var paidNowText by remember { mutableStateOf("") }
     var paymentMode by remember { mutableStateOf(PaymentMode.BANK) }
     var dueDaysText by remember { mutableStateOf("7") }
+    var transactionDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var followUpAt by remember { mutableStateOf<Long?>(null) }
+    val activeRole by vm.activeRole.collectAsState()
+    val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
+    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
     var showScanner by remember { mutableStateOf(false) }
 
     fun applyImei(scanned: String) {
@@ -246,6 +253,21 @@ fun DealerBuyScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    ReusableDateField(
+                        label = "Transaction Date",
+                        millis = transactionDate,
+                        enabled = canPickCustomDate,
+                        onDateSelected = { transactionDate = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (canCreateReminder) {
+                        ReusableDateTimeField(
+                            label = "Schedule Dealer Reminder (Opt)",
+                            millis = followUpAt,
+                            onDateTimeSelected = { followUpAt = it },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     Button(
                         enabled = selectedDealer != null,
@@ -253,7 +275,7 @@ fun DealerBuyScreen(
                             val d = selectedDealer ?: return@Button
                             val paid = paidNowText.toDoubleOrNull() ?: 0.0
                             val days = dueDaysText.toIntOrNull() ?: 7
-                            vm.submitDealerBulkBuy(d, batchDevices, paid, paymentMode, days) {
+                            vm.submitDealerBulkBuy(d, batchDevices, paid, paymentMode, days, transactionDate, followUpAt) {
                                 onCompleted()
                             }
                         },

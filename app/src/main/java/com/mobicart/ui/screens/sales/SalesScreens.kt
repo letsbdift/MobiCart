@@ -67,6 +67,11 @@ fun SellPhoneScreen(
     var upiSplitText by remember { mutableStateOf("") }
     var paidNowText by remember { mutableStateOf("") }
     var dueDaysText by remember { mutableStateOf("7") }
+    var sellingDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var followUpAt by remember { mutableStateOf<Long?>(null) }
+    val activeRole by vm.activeRole.collectAsState()
+    val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
+    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
     var showScanner by remember { mutableStateOf(false) }
     var completedSale by remember { mutableStateOf<Pair<Transaction, PhoneDevice>?>(null) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
@@ -233,6 +238,22 @@ fun SellPhoneScreen(
                         }
                     }
                 }
+
+                ReusableDateField(
+                    label = "Selling Date",
+                    millis = sellingDate,
+                    enabled = canPickCustomDate,
+                    onDateSelected = { sellingDate = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (canCreateReminder) {
+                    ReusableDateTimeField(
+                        label = "Schedule Customer Follow-up (Opt)",
+                        millis = followUpAt,
+                        onDateTimeSelected = { followUpAt = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -340,6 +361,22 @@ fun SellPhoneScreen(
                         }
                     }
                 }
+
+                ReusableDateField(
+                    label = "Selling Date",
+                    millis = sellingDate,
+                    enabled = canPickCustomDate,
+                    onDateSelected = { sellingDate = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (canCreateReminder) {
+                    ReusableDateTimeField(
+                        label = "Schedule Customer Follow-up (Opt)",
+                        millis = followUpAt,
+                        onDateTimeSelected = { followUpAt = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -378,7 +415,9 @@ fun SellPhoneScreen(
                     paymentMode = paymentMode,
                     dueDays = dueDaysText.toIntOrNull() ?: 7,
                     warrantyDays = warrantyDaysText.toIntOrNull() ?: shopConfig.defaultWarrantyDays,
-                    gstNumber = gstText
+                    gstNumber = gstText,
+                    sellingDate = sellingDate,
+                    followUpAt = followUpAt
                 ) { txn ->
                     completedSale = txn to dev
                     customerName = ""
@@ -535,21 +574,23 @@ fun SalesHistoryScreen(
 
     var search by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf(if (isSeller) TransactionType.PHONE_SALE else "All") }
+    var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
 
     previewPdf?.let { (uri, title) ->
         PdfPreviewDialog(pdfUri = uri, title = title, onDismiss = { previewPdf = null })
     }
 
-    val filtered = remember(transactions, search, typeFilter, isSeller) {
+    val filtered = remember(transactions, search, typeFilter, dateFilter, isSeller) {
         transactions.filter { t ->
             val mt = if (isSeller) t.type == TransactionType.PHONE_SALE else (typeFilter == "All" || t.type == typeFilter)
+            val md = dateFilter.matches(t.timestamp)
             val mq = search.isBlank() ||
                 t.itemTitle.contains(search, ignoreCase = true) ||
                 t.partyName.contains(search, ignoreCase = true) ||
                 t.imei.contains(search) ||
                 t.invoiceNumber.contains(search, ignoreCase = true)
-            mt && mq
+            mt && md && mq
         }
     }
 
@@ -586,6 +627,7 @@ fun SalesHistoryScreen(
         )
         if (!isSeller) {
             Spacer(Modifier.height(8.dp))
+            DateFilterBar(state = dateFilter, onStateChange = { dateFilter = it })
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(listOf("All", TransactionType.PHONE_SALE, TransactionType.CUSTOMER_BUY, TransactionType.DEALER_BUY)) { tp ->
                     FilterChip(selected = typeFilter == tp, onClick = { typeFilter = tp }, label = { Text(tp) })

@@ -23,9 +23,74 @@ class MobiCartRepository @Inject constructor(
     val stockAuditsFlow: Flow<List<StockAuditRecord>> = genericRepo.getCollection(Collections.STOCK_AUDITS)
     val tacSpecsFlow: Flow<List<TacSpec>> = genericRepo.getCollection(Collections.TAC_CATALOG)
     val usersFlow: Flow<List<StaffUser>> = genericRepo.getCollection(Collections.USERS)
+    val rolesFlow: Flow<List<RoleDefinition>> = genericRepo.getCollection(Collections.ROLES)
+    val followUpsFlow: Flow<List<FollowUpReminder>> = genericRepo.getCollection(Collections.FOLLOW_UPS)
 
     val shopConfigFlow: Flow<ShopConfig> = genericRepo.getCollection<ShopConfig>(Collections.SHOP_CONFIG)
         .map { list -> list.firstOrNull() ?: ShopConfig() }
+
+    /**
+     * Backend-level authorization enforcement: validates module permission AND branch access
+     * before executing any write operation.
+     */
+    fun authorizeModule(
+        user: StaffUser?,
+        role: RoleDefinition?,
+        module: AppModuleKey,
+        action: PermissionAction,
+        targetBranchId: String? = null
+    ): Result<Unit> {
+        if (user == null) {
+            return Result.failure(SecurityException("Unauthorized: user is not signed in."))
+        }
+        val activeRole = role ?: DefaultRoles.resolveRoleForUser(user, DefaultRoles.builtInList)
+        if (!activeRole.hasModulePermission(module, action)) {
+            return Result.failure(
+                SecurityException("Access Denied: ${activeRole.name} lacks ${action.label} permission on ${module.displayName}.")
+            )
+        }
+        if (!targetBranchId.isNullOrBlank() &&
+            targetBranchId != "ALL" &&
+            !activeRole.allowsAllBranches() &&
+            user.branchId != "ALL" &&
+            user.branchId.isNotBlank() &&
+            user.branchId != targetBranchId
+        ) {
+            return Result.failure(
+                SecurityException("Branch Access Denied: restricted to branch ${user.branchId}.")
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    fun authorizeCalendar(
+        user: StaffUser?,
+        role: RoleDefinition?,
+        action: CalendarPermissionAction,
+        targetBranchId: String? = null
+    ): Result<Unit> {
+        if (user == null) {
+            return Result.failure(SecurityException("Unauthorized: user is not signed in."))
+        }
+        val activeRole = role ?: DefaultRoles.resolveRoleForUser(user, DefaultRoles.builtInList)
+        if (!activeRole.calendarPermissions.allows(action)) {
+            return Result.failure(
+                SecurityException("Calendar Permission Denied: ${activeRole.name} cannot ${action.label}.")
+            )
+        }
+        if (!targetBranchId.isNullOrBlank() &&
+            targetBranchId != "ALL" &&
+            !activeRole.allowsAllBranches() &&
+            user.branchId != "ALL" &&
+            user.branchId.isNotBlank() &&
+            user.branchId != targetBranchId
+        ) {
+            return Result.failure(
+                SecurityException("Branch Access Denied for calendar action.")
+            )
+        }
+        return Result.success(Unit)
+    }
 
     suspend fun saveShopConfig(config: ShopConfig): Result<Unit> =
         genericRepo.setDocument(Collections.SHOP_CONFIG, config.id.ifBlank { "default" }, config)
@@ -38,6 +103,19 @@ class MobiCartRepository @Inject constructor(
         }
     }
 
+    suspend fun saveRoleDefinition(role: RoleDefinition): Result<String> {
+        val id = role.id.ifBlank { "role-${UUID.randomUUID().toString().take(8)}" }
+        return genericRepo.setDocument(Collections.ROLES, id, role.copy(id = id)).map { id }
+    }
+
+    suspend fun deleteRoleDefinition(roleId: String): Result<Unit> =
+        genericRepo.deleteDocument(Collections.ROLES, roleId)
+
+    suspend fun saveStaffUser(user: StaffUser): Result<String> {
+        val id = user.id.ifBlank { "user-${UUID.randomUUID().toString().take(8)}" }
+        return genericRepo.setDocument(Collections.USERS, id, user.copy(id = id)).map { id }
+    }
+
     suspend fun saveDealer(dealer: Dealer): Result<String> {
         return if (dealer.id.isBlank()) {
             genericRepo.addDocument(Collections.DEALERS, dealer)
@@ -46,9 +124,6 @@ class MobiCartRepository @Inject constructor(
         }
     }
 
-    /**
-     * Checks if an IMEI already exists in active (non-sold) inventory to prevent duplicate intake.
-     */
     suspend fun findDuplicateActiveDevice(imei: String): PhoneDevice? {
         val clean = imei.filter { it.isDigit() }
         if (clean.isBlank()) return null
@@ -56,9 +131,6 @@ class MobiCartRepository @Inject constructor(
         return list.firstOrNull { it.imei == clean && it.status != DeviceStatus.SOLD }
     }
 
-    /**
-     * Persists a device's 8-digit TAC into the catalog so future scans auto-fill immediately.
-     */
     suspend fun saveTacSpecIfNeeded(device: PhoneDevice) {
         val digits = device.imei.filter { it.isDigit() }
         if (digits.length < 8 || device.model.isBlank()) return
@@ -77,7 +149,15 @@ class MobiCartRepository @Inject constructor(
         genericRepo.setDocument(Collections.TAC_CATALOG, tac, spec)
     }
 
-    suspend fun buyPhoneFromCustomer(device: PhoneDevice): Result<String> {
+    suspend fun buyPhoneFromCustomer(
+        device: PhoneDevice,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<String> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.BUY_PHONE, PermissionAction.CREATE, device.branchId)
+                .onFailure { return Result.failure(it) }
+        }
         findDuplicateActiveDevice(device.imei)?.let { dup ->
             return Result.failure(IllegalStateException("Duplicate IMEI! ${dup.displayTitle()} is already in ${dup.status}."))
         }
@@ -107,6 +187,7 @@ class MobiCartRepository @Inject constructor(
             dueAmount = dueAmount,
             paymentMode = savedDevice.paymentMode,
             paymentStatus = savedDevice.paymentStatus,
+            timestamp = savedDevice.purchasedAt,
             notes = savedDevice.notes
         )
         genericRepo.addDocument(Collections.TRANSACTIONS, txn)
@@ -122,11 +203,13 @@ class MobiCartRepository @Inject constructor(
                     partyPhone = savedDevice.customerPhone,
                     entryType = "Credit",
                     amount = dueAmount,
+                    originalAmount = dueAmount,
                     balanceAfter = dueAmount,
                     paymentMode = savedDevice.paymentMode,
                     referenceId = deviceId,
                     imei = savedDevice.imei,
-                    dueDate = System.currentTimeMillis() + 7L * 86_400_000L,
+                    dueDate = savedDevice.purchasedAt + 7L * 86_400_000L,
+                    timestamp = savedDevice.purchasedAt,
                     description = "Balance payable to seller for ${savedDevice.displayTitle()}"
                 )
             )
@@ -173,8 +256,15 @@ class MobiCartRepository @Inject constructor(
         devices: List<PhoneDevice>,
         paidNow: Double,
         paymentMode: String,
-        dueDate: Long
+        dueDate: Long,
+        transactionDate: Long = System.currentTimeMillis(),
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
     ): Result<String> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.DEALER_BUY, PermissionAction.CREATE, branchId)
+                .onFailure { return Result.failure(it) }
+        }
         if (devices.isEmpty()) return Result.failure(IllegalArgumentException("No devices in dealer batch"))
         val totalBatchCost = devices.sumOf { it.buyPrice }
         val dueAmount = (totalBatchCost - paidNow).coerceAtLeast(0.0)
@@ -187,6 +277,7 @@ class MobiCartRepository @Inject constructor(
                 dealerId = dealer.id,
                 dealerName = dealer.shopName,
                 kycComplete = true,
+                purchasedAt = transactionDate,
                 paymentMode = paymentMode,
                 paymentStatus = if (dueAmount <= 0) PaymentStatus.PAID else PaymentStatus.PARTIAL
             )
@@ -213,7 +304,8 @@ class MobiCartRepository @Inject constructor(
                 paidNow <= 0.0 -> PaymentStatus.DUE
                 else -> PaymentStatus.PARTIAL
             },
-            itemCount = devices.size
+            itemCount = devices.size,
+            timestamp = transactionDate
         )
         val txnId = genericRepo.addDocument(Collections.TRANSACTIONS, txn).getOrDefault(UUID.randomUUID().toString())
 
@@ -238,11 +330,14 @@ class MobiCartRepository @Inject constructor(
                 partyPhone = dealer.phone,
                 entryType = "Credit",
                 amount = totalBatchCost,
+                originalAmount = totalBatchCost,
+                paidTowardDue = paidNow,
                 balanceAfter = dealer.currentBalance + totalBatchCost,
                 paymentMode = paymentMode,
                 referenceId = txnId,
                 dueDate = dueDate,
                 settled = dueAmount <= 0.0,
+                timestamp = transactionDate,
                 description = "Bulk Purchase $batchNo (${devices.size} phones)"
             )
         )
@@ -262,6 +357,7 @@ class MobiCartRepository @Inject constructor(
                     paymentMode = paymentMode,
                     referenceId = txnId,
                     settled = true,
+                    timestamp = transactionDate,
                     description = "Payment against $batchNo"
                 )
             )
@@ -283,8 +379,15 @@ class MobiCartRepository @Inject constructor(
         dueDate: Long,
         warrantyDays: Int,
         gstNumber: String,
-        enforceMinPriceForSeller: Boolean
+        enforceMinPriceForSeller: Boolean,
+        sellingDate: Long = System.currentTimeMillis(),
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
     ): Result<Transaction> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.SELL_PHONE, PermissionAction.CREATE, device.branchId)
+                .onFailure { return Result.failure(it) }
+        }
         val netSelling = (sellingPrice - discount).coerceAtLeast(0.0)
         if (enforceMinPriceForSeller && device.minSellingPrice > 0.0 && netSelling < device.minSellingPrice) {
             return Result.failure(
@@ -316,7 +419,7 @@ class MobiCartRepository @Inject constructor(
             paidAmount = paidAmount,
             cashPaid = cashAmount,
             upiPaid = upiAmount,
-            soldAt = System.currentTimeMillis()
+            soldAt = sellingDate
         )
         genericRepo.updateDocument(Collections.DEVICES, device.id, updatedDevice)
 
@@ -342,7 +445,8 @@ class MobiCartRepository @Inject constructor(
             warrantyDays = warrantyDays,
             gstNumber = gstNumber,
             paymentMode = paymentMode,
-            paymentStatus = payStatus
+            paymentStatus = payStatus,
+            timestamp = sellingDate
         )
         val txnId = genericRepo.addDocument(Collections.TRANSACTIONS, txn).getOrDefault("")
 
@@ -357,12 +461,14 @@ class MobiCartRepository @Inject constructor(
                     partyPhone = customerPhone,
                     entryType = "Credit",
                     amount = dueAmount,
+                    originalAmount = dueAmount,
                     balanceAfter = dueAmount,
                     paymentMode = paymentMode,
                     referenceId = txnId,
                     imei = device.imei,
                     dueDate = dueDate,
                     settled = false,
+                    timestamp = sellingDate,
                     description = "Balance receivable on ${device.displayTitle()} ($invoiceNo)"
                 )
             )
@@ -371,19 +477,45 @@ class MobiCartRepository @Inject constructor(
         return Result.success(txn.copy(id = txnId))
     }
 
-    suspend fun updateDevice(device: PhoneDevice): Result<Unit> =
-        genericRepo.updateDocument(Collections.DEVICES, device.id, device)
+    suspend fun updateDevice(
+        device: PhoneDevice,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null,
+        module: AppModuleKey = AppModuleKey.INVENTORY_MANAGEMENT
+    ): Result<Unit> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, module, PermissionAction.EDIT, device.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        return genericRepo.updateDocument(Collections.DEVICES, device.id, device)
+    }
 
-    suspend fun deleteDevice(deviceId: String): Result<Unit> =
-        genericRepo.deleteDocument(Collections.DEVICES, deviceId)
+    suspend fun deleteDevice(
+        deviceId: String,
+        branchId: String = "",
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.DELETE, branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        return genericRepo.deleteDocument(Collections.DEVICES, deviceId)
+    }
 
     suspend fun transferDeviceBranch(
         device: PhoneDevice,
         fromBranchName: String,
         toBranch: Branch,
         transferredBy: String,
-        notes: String
+        notes: String,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
     ): Result<Unit> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.EDIT, device.branchId)
+                .onFailure { return Result.failure(it) }
+        }
         val transfer = StockTransfer(
             deviceId = device.id,
             imei = device.imei,
@@ -403,7 +535,16 @@ class MobiCartRepository @Inject constructor(
         )
     }
 
-    suspend fun saveDiagnosticReport(device: PhoneDevice, report: DiagnosticReport): Result<Unit> {
+    suspend fun saveDiagnosticReport(
+        device: PhoneDevice,
+        report: DiagnosticReport,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.PHONE_CHECK, PermissionAction.EDIT, device.branchId)
+                .onFailure { return Result.failure(it) }
+        }
         val passed = report.isOverallPassed()
         val updated = device.copy(
             diagnosticPassed = passed,
@@ -417,8 +558,15 @@ class MobiCartRepository @Inject constructor(
         dealer: Dealer,
         amount: Double,
         paymentMode: String,
-        description: String
+        description: String,
+        paymentDate: Long = System.currentTimeMillis(),
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
     ): Result<Unit> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.DUES_MANAGEMENT, PermissionAction.EDIT, dealer.branchId)
+                .onFailure { return Result.failure(it) }
+        }
         val newBalance = (dealer.currentBalance - amount).coerceAtLeast(0.0)
         genericRepo.updateDocument(
             Collections.DEALERS,
@@ -441,17 +589,157 @@ class MobiCartRepository @Inject constructor(
                 balanceAfter = newBalance,
                 paymentMode = paymentMode,
                 settled = true,
+                timestamp = paymentDate,
+                lastPaymentAt = paymentDate,
                 description = description.ifBlank { "Payment to ${dealer.shopName}" }
             )
         ).map { }
     }
 
-    suspend fun settleLedgerDue(entry: LedgerEntry): Result<Unit> =
-        genericRepo.updateDocument(
+    /**
+     * Records a Partial or Full Due Payment with payment date, updated remaining balance,
+     * and optional next collection reminder.
+     */
+    suspend fun recordPartialDuePayment(
+        entry: LedgerEntry,
+        paidAmount: Double,
+        paymentDate: Long,
+        paymentMode: String,
+        nextDueDate: Long,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<LedgerEntry> {
+        if (actor != null) {
+            val action = if (paidAmount >= entry.amount) PermissionAction.APPROVE else PermissionAction.CREATE
+            authorizeModule(actor, actorRole, AppModuleKey.PARTIAL_DUE_PAYMENTS, action, entry.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        if (paidAmount <= 0.0) {
+            return Result.failure(IllegalArgumentException("Payment amount must be greater than zero."))
+        }
+        val remaining = (entry.amount - paidAmount).coerceAtLeast(0.0)
+        val isSettled = remaining <= 0.0
+        val updated = entry.copy(
+            amount = remaining,
+            originalAmount = if (entry.originalAmount > 0) entry.originalAmount else entry.amount,
+            paidTowardDue = entry.paidTowardDue + paidAmount,
+            balanceAfter = remaining,
+            settled = isSettled,
+            lastPaymentAt = paymentDate,
+            dueDate = if (!isSettled && nextDueDate > 0L) nextDueDate else entry.dueDate
+        )
+        genericRepo.updateDocument(Collections.LEDGER_ENTRIES, entry.id, updated)
+
+        // Log payment receipt entry in ledger
+        genericRepo.addDocument(
+            Collections.LEDGER_ENTRIES,
+            LedgerEntry(
+                branchId = entry.branchId,
+                partyType = entry.partyType,
+                partyId = entry.partyId,
+                partyName = entry.partyName,
+                partyPhone = entry.partyPhone,
+                entryType = "Debit",
+                amount = paidAmount,
+                balanceAfter = remaining,
+                paymentMode = paymentMode,
+                referenceId = entry.id,
+                imei = entry.imei,
+                settled = true,
+                lastPaymentAt = paymentDate,
+                timestamp = paymentDate,
+                description = "Partial payment for ${entry.description} (Remaining: ₹${remaining.toLong()})"
+            )
+        )
+        return Result.success(updated)
+    }
+
+    suspend fun settleLedgerDue(
+        entry: LedgerEntry,
+        paymentDate: Long = System.currentTimeMillis(),
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.DUES_MANAGEMENT, PermissionAction.APPROVE, entry.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        return genericRepo.updateDocument(
             Collections.LEDGER_ENTRIES,
             entry.id,
-            entry.copy(settled = true, balanceAfter = 0.0)
+            entry.copy(
+                settled = true,
+                paidTowardDue = entry.paidTowardDue + entry.amount,
+                amount = 0.0,
+                balanceAfter = 0.0,
+                lastPaymentAt = paymentDate
+            )
         )
+    }
+
+    suspend fun updateDueDate(
+        entry: LedgerEntry,
+        newDueDate: Long,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            authorizeModule(actor, actorRole, AppModuleKey.DUES_MANAGEMENT, PermissionAction.EDIT, entry.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        return genericRepo.updateDocument(
+            Collections.LEDGER_ENTRIES,
+            entry.id,
+            entry.copy(dueDate = newDueDate)
+        )
+    }
+
+    // Follow-up & Calendar CRUD
+    suspend fun saveFollowUp(
+        reminder: FollowUpReminder,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<String> {
+        val isEdit = reminder.id.isNotBlank()
+        if (actor != null) {
+            val calAction = if (isEdit) CalendarPermissionAction.EDIT_RESCHEDULE else CalendarPermissionAction.CREATE_REMINDER
+            authorizeCalendar(actor, actorRole, calAction, reminder.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        return if (!isEdit) {
+            genericRepo.addDocument(Collections.FOLLOW_UPS, reminder)
+        } else {
+            genericRepo.setDocument(Collections.FOLLOW_UPS, reminder.id, reminder).map { reminder.id }
+        }
+    }
+
+    suspend fun completeFollowUp(
+        reminder: FollowUpReminder,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            authorizeCalendar(actor, actorRole, CalendarPermissionAction.COMPLETE_APPROVE, reminder.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        return genericRepo.updateDocument(
+            Collections.FOLLOW_UPS,
+            reminder.id,
+            reminder.copy(completed = true, approved = true, completedAt = System.currentTimeMillis())
+        )
+    }
+
+    suspend fun deleteFollowUp(
+        reminder: FollowUpReminder,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            authorizeCalendar(actor, actorRole, CalendarPermissionAction.DELETE_REMINDER, reminder.branchId)
+                .onFailure { return Result.failure(it) }
+        }
+        return genericRepo.deleteDocument(Collections.FOLLOW_UPS, reminder.id)
+    }
 
     suspend fun logSimSale(simSale: SimSale): Result<String> =
         genericRepo.addDocument(Collections.SIM_SALES, simSale)
@@ -483,7 +771,9 @@ class MobiCartRepository @Inject constructor(
             simSales = simSalesFlow.first(),
             pendingItems = pendingItemsFlow.first(),
             stockTransfers = stockTransfersFlow.first(),
-            tacSpecs = tacSpecsFlow.first()
+            tacSpecs = tacSpecsFlow.first(),
+            roles = rolesFlow.first(),
+            followUps = followUpsFlow.first()
         )
     }
 
@@ -498,12 +788,14 @@ class MobiCartRepository @Inject constructor(
         payload.simSales.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.SIM_SALES, it.id, it); count++ } }
         payload.pendingItems.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.PENDING_ITEMS, it.id, it); count++ } }
         payload.tacSpecs.forEach { if (it.tac.isNotBlank()) { genericRepo.setDocument(Collections.TAC_CATALOG, it.tac, it); count++ } }
+        payload.roles.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.ROLES, it.id, it); count++ } }
+        payload.followUps.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.FOLLOW_UPS, it.id, it); count++ } }
         return Result.success(count)
     }
 }
 
 data class MobiCartBackupPayload(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAt: Long = System.currentTimeMillis(),
     val shopConfig: ShopConfig = ShopConfig(),
     val branches: List<Branch> = emptyList(),
@@ -514,5 +806,7 @@ data class MobiCartBackupPayload(
     val simSales: List<SimSale> = emptyList(),
     val pendingItems: List<PendingItem> = emptyList(),
     val stockTransfers: List<StockTransfer> = emptyList(),
-    val tacSpecs: List<TacSpec> = emptyList()
+    val tacSpecs: List<TacSpec> = emptyList(),
+    val roles: List<RoleDefinition> = emptyList(),
+    val followUps: List<FollowUpReminder> = emptyList()
 )

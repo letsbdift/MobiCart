@@ -16,6 +16,8 @@ object Collections {
     const val TAC_CATALOG = "tac_catalog"
     const val SHOP_CONFIG = "shop_config"
     const val USERS = "users"
+    const val ROLES = "roles"
+    const val FOLLOW_UPS = "follow_ups"
 }
 
 object DeviceStatus {
@@ -173,6 +175,7 @@ data class PhoneDevice(
     var kycDocType: String = "Aadhaar",
     var kycDocNumber: String = "",
     var kycComplete: Boolean = false,
+    var kycSubmittedAt: Long = System.currentTimeMillis(),
     var kycImageUrls: List<String> = emptyList(),
     var devicePhotoUrls: List<String> = emptyList(),
     var sellerSignatureUrl: String = "",
@@ -262,11 +265,14 @@ data class LedgerEntry(
     var partyPhone: String = "",
     var entryType: String = "Credit",
     var amount: Double = 0.0,
+    var originalAmount: Double = 0.0,
+    var paidTowardDue: Double = 0.0,
     var balanceAfter: Double = 0.0,
     var paymentMode: String = PaymentMode.CASH,
     var referenceId: String = "",
     var imei: String = "",
     var dueDate: Long = 0L,
+    var lastPaymentAt: Long = 0L,
     var settled: Boolean = false,
     var description: String = "",
     var timestamp: Long = System.currentTimeMillis()
@@ -372,9 +378,30 @@ data class StaffUser(
     var email: String = "",
     var phone: String = "",
     var role: String = UserRole.OWNER,
+    var roleId: String = "",
     var branchId: String = "ALL",
+    var storeId: String = "default",
     var status: String = "approved",
     var pinCode: String = "1234",
+    var createdAt: Long = System.currentTimeMillis()
+)
+
+@IgnoreExtraProperties
+data class FollowUpReminder(
+    @DocumentId var id: String = "",
+    var branchId: String = "",
+    var module: String = "General", // Buy Phone, Sell Phone, Dealer Buy, Dues Management, Partial Due Payments, KYC Register, Notifications
+    var title: String = "",
+    var partyName: String = "",
+    var partyPhone: String = "",
+    var imei: String = "",
+    var referenceId: String = "",
+    var scheduledAt: Long = System.currentTimeMillis() + 86_400_000L,
+    var completed: Boolean = false,
+    var approved: Boolean = false,
+    var completedAt: Long = 0L,
+    var notes: String = "",
+    var createdBy: String = "",
     var createdAt: Long = System.currentTimeMillis()
 )
 

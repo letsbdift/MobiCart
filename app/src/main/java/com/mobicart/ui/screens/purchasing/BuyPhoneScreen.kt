@@ -31,6 +31,8 @@ import com.mobicart.data.model.*
 import com.mobicart.ui.components.DropdownField
 import com.mobicart.ui.components.ImeiScannerDialog
 import com.mobicart.ui.components.PdfPreviewDialog
+import com.mobicart.ui.components.ReusableDateField
+import com.mobicart.ui.components.ReusableDateTimeField
 import com.mobicart.ui.components.SignaturePadDialog
 import com.mobicart.ui.components.createTempCameraPhotoUri
 import com.mobicart.ui.theme.MobiColors
@@ -92,6 +94,13 @@ fun BuyPhoneScreen(
     var showScanner by remember { mutableStateOf(false) }
     var showSignaturePad by remember { mutableStateOf(false) }
     var tacAutoFillMsg by remember { mutableStateOf<String?>(null) }
+
+    var purchaseDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var followUpAt by remember { mutableStateOf<Long?>(null) }
+    var followUpNote by remember { mutableStateOf("") }
+    val activeRole by vm.activeRole.collectAsState()
+    val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
+    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
 
     var pendingCameraTarget by rememberSaveable { mutableStateOf("device") } // "device" or "kyc"
     var tempCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
@@ -570,6 +579,30 @@ fun BuyPhoneScreen(
                     label = { Text("Condition / Intake Notes") },
                     modifier = Modifier.fillMaxWidth()
                 )
+                ReusableDateField(
+                    label = "Purchase Date",
+                    millis = purchaseDate,
+                    enabled = canPickCustomDate,
+                    onDateSelected = { purchaseDate = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (canCreateReminder) {
+                    ReusableDateTimeField(
+                        label = "Schedule Follow-up Reminder (Opt)",
+                        millis = followUpAt,
+                        onDateTimeSelected = { followUpAt = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (followUpAt != null) {
+                        OutlinedTextField(
+                            value = followUpNote,
+                            onValueChange = { followUpNote = it },
+                            label = { Text("Follow-up Note") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
         }
 
@@ -605,6 +638,7 @@ fun BuyPhoneScreen(
             kycDocType = kycDocType,
             kycDocNumber = kycDocNumber,
             kycComplete = kycComplete,
+            kycSubmittedAt = purchaseDate,
             kycImageUrls = kycPhotoUrls,
             devicePhotoUrls = devicePhotoUrls,
             sellerSignatureUrl = signatureUrl,
@@ -620,6 +654,7 @@ fun BuyPhoneScreen(
             paidAmount = paidNow,
             cashPaid = cashAmt,
             upiPaid = upiAmt,
+            purchasedAt = purchaseDate,
             diagnosticPassed = runDiagPassed,
             diagnosticReport = DiagnosticReport(
                 batteryHealthPercent = batteryHealth.toIntOrNull() ?: 90,
@@ -627,7 +662,7 @@ fun BuyPhoneScreen(
             ),
             notes = notes
         )
-        vm.submitCustomerPurchase(device) { saved ->
+        vm.submitCustomerPurchase(device, followUpAt, followUpNote) { saved ->
             purchasedDeviceForShapath = saved
         }
     }

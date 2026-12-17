@@ -17,10 +17,15 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.mobicart.BuildConfig
+import com.mobicart.data.model.AppModuleKey
+import com.mobicart.data.model.CalendarPermissionAction
+import com.mobicart.data.model.PermissionAction
+import com.mobicart.data.model.UserRole
 import com.mobicart.ui.components.BranchSwitcherMenu
 import com.mobicart.ui.components.StaffPinDialog
 import com.mobicart.ui.screens.accounting.*
 import com.mobicart.ui.screens.auth.LoginScreen
+import com.mobicart.ui.screens.calendar.CalendarFollowUpsScreen
 import com.mobicart.ui.screens.dashboard.DashboardScreen
 import com.mobicart.ui.screens.diagnostics.BuybackCalculatorScreen
 import com.mobicart.ui.screens.diagnostics.PhoneCheckScreen
@@ -32,6 +37,7 @@ import com.mobicart.ui.screens.sales.SellPhoneScreen
 import com.mobicart.ui.screens.sales.SimSaleScreen
 import com.mobicart.ui.screens.settings.CustomerDirectoryScreen
 import com.mobicart.ui.screens.settings.MyShopAndBranchesScreen
+import com.mobicart.ui.screens.settings.RolePermissionsScreen
 import com.mobicart.ui.screens.stock.*
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
@@ -56,7 +62,9 @@ object Routes {
     const val DUES = "dues"
     const val PENDING_ITEMS = "pending_items"
     const val KYC_MANAGEMENT = "kyc_management"
+    const val CALENDAR_FOLLOWUPS = "calendar_followups"
     const val CUSTOMERS = "customers"
+    const val ROLE_PERMISSIONS = "role_permissions"
     const val MY_SHOP = "my_shop"
 }
 
@@ -71,6 +79,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val currentUser by vm.currentUser.collectAsState()
+    val activeRole by vm.activeRole.collectAsState()
     val isSeller by vm.isSellerRole.collectAsState()
     val branches by vm.branches.collectAsState()
     val selectedBranchId by vm.selectedBranchId.collectAsState()
@@ -121,15 +130,9 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route?.substringBefore("?") ?: startRoute
 
-    // Seller role restricted strictly to Buy, Sell, and Stock Viewing
-    val sellerAllowedRoutes = remember {
-        setOf(Routes.DASHBOARD, Routes.BUY_PHONE, Routes.SELL_PHONE, Routes.READY_STOCK)
-    }
-
     fun navigateTo(route: String) {
-        val baseRoute = route.substringBefore("?")
-        if (isSeller && baseRoute !in sellerAllowedRoutes) {
-            vm.showMessage("Seller role has access only to Buy, Sell, and View Stock.")
+        if (!vm.canAccessRoute(route)) {
+            vm.showMessage("Access Denied for role ${activeRole.name}.")
             return
         }
         scope.launch { drawerState.close() }
@@ -138,25 +141,47 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
         }
     }
 
-    val featurePickerEntries = remember {
-        listOf(
-            NavEntry(Routes.BUY_PHONE, "Buy Phone", Icons.Default.AddShoppingCart),
-            NavEntry(Routes.SELL_PHONE, "Sell Phone", Icons.Default.PointOfSale),
-            NavEntry(Routes.OVERALL_STOCK, "Overall Stock", Icons.Default.Smartphone),
-            NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping),
-            NavEntry(Routes.BUYBACK_CALC, "BuyBackCalculator", Icons.Default.Calculate),
-            NavEntry(Routes.DIAGNOSTICS, "PhoneCheck", Icons.Default.FactCheck),
-            NavEntry(Routes.DEALER_GRADING, "Dealer Grading", Icons.Default.Grade),
-            NavEntry(Routes.STOCK_AUDIT, "Stock Audit", Icons.Default.QrCodeScanner),
-            NavEntry(Routes.SIM_SALE, "SIM Sales", Icons.Default.SimCard),
-            NavEntry(Routes.SALES_HISTORY, "Sales & Invoices", Icons.Default.ReceiptLong),
-            NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance),
-            NavEntry(Routes.DUES, "Dues", Icons.Default.AccountBalanceWallet),
-            NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build),
-            NavEntry(Routes.KYC_MANAGEMENT, "KYC Register", Icons.Default.Badge),
-            NavEntry(Routes.CUSTOMERS, "Customers", Icons.Default.People),
-            NavEntry(Routes.MY_SHOP, "My Shop & Backup", Icons.Default.Store)
-        )
+    val allFeatureEntries = remember(activeRole, isSeller) {
+        buildList {
+            if (activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.VIEW))
+                add(NavEntry(Routes.BUY_PHONE, "Buy Phone", Icons.Default.AddShoppingCart))
+            if (activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.VIEW))
+                add(NavEntry(Routes.SELL_PHONE, "Sell Phone", Icons.Default.PointOfSale))
+            if (activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW))
+                add(NavEntry(Routes.OVERALL_STOCK, "Overall Stock", Icons.Default.Smartphone))
+            if (activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW))
+                add(NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping))
+            if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW))
+                add(NavEntry(Routes.BUYBACK_CALC, "Buy back guess", Icons.Default.Calculate))
+            if (activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW))
+                add(NavEntry(Routes.DIAGNOSTICS, "Phone check", Icons.Default.FactCheck))
+            if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR) ||
+                activeRole.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
+            ) {
+                add(NavEntry(Routes.CALENDAR_FOLLOWUPS, "Calendar & Follow-ups", Icons.Default.CalendarMonth))
+            }
+            if (!isSeller && activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.EDIT)) {
+                add(NavEntry(Routes.DEALER_GRADING, "Dealer Grading", Icons.Default.Grade))
+                add(NavEntry(Routes.STOCK_AUDIT, "Stock Audit", Icons.Default.QrCodeScanner))
+            }
+            if (!isSeller) add(NavEntry(Routes.SIM_SALE, "SIM Sales", Icons.Default.SimCard))
+            if (activeRole.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW))
+                add(NavEntry(Routes.SALES_HISTORY, "Transaction History", Icons.Default.ReceiptLong))
+            if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW)) {
+                add(NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance))
+                add(NavEntry(Routes.DUES, "Dues Management", Icons.Default.AccountBalanceWallet))
+            }
+            if (!isSeller) add(NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build))
+            if (activeRole.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.VIEW))
+                add(NavEntry(Routes.KYC_MANAGEMENT, "KYC Register", Icons.Default.Badge))
+            if (!isSeller) {
+                add(NavEntry(Routes.CUSTOMERS, "Customers", Icons.Default.People))
+                if (UserRole.isAdminOrOwner(activeRole.name)) {
+                    add(NavEntry(Routes.ROLE_PERMISSIONS, "Roles & Permissions", Icons.Default.AdminPanelSettings))
+                }
+                add(NavEntry(Routes.MY_SHOP, "My Shop & Backup", Icons.Default.Store))
+            }
+        }
     }
 
     if (showFeaturePicker && !isSeller) {
@@ -169,7 +194,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("Feature Picker (+)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                featurePickerEntries.chunked(2).forEach { pair ->
+                allFeatureEntries.chunked(2).forEach { pair ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         pair.forEach { entry ->
                             OutlinedButton(
@@ -193,7 +218,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
         }
     }
 
-    val drawerSections = remember(isSeller) {
+    val drawerSections = remember(activeRole, isSeller) {
         if (isSeller) {
             listOf(
                 "Seller Operations" to listOf(
@@ -204,37 +229,59 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 )
             )
         } else {
-            listOf(
-                "Workspace & Reports" to listOf(
-                    NavEntry(Routes.DASHBOARD, "DashBoard", Icons.Default.Home),
-                    NavEntry(Routes.REPORTS, "Reports", Icons.Default.Analytics),
-                    NavEntry(Routes.CUSTOMERS, "Customer Directory", Icons.Default.People),
-                    NavEntry(Routes.MY_SHOP, "My Shop, Backup & Plan", Icons.Default.Store)
-                ),
-                "Purchasing & Diagnostics" to listOf(
-                    NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart),
-                    NavEntry(Routes.DEALER_BUY, "Dealer Buy (Bulk B2B)", Icons.Default.LocalShipping),
-                    NavEntry(Routes.BUYBACK_CALC, "BuyBackCalculator", Icons.Default.Calculate),
-                    NavEntry(Routes.DIAGNOSTICS, "PhoneCheck", Icons.Default.FactCheck)
-                ),
-                "Stock & Grading" to listOf(
-                    NavEntry(Routes.READY_STOCK, "Ready to Sell & Share", Icons.Default.Inventory2),
-                    NavEntry(Routes.OVERALL_STOCK, "Overall Stock & Min Price", Icons.Default.Smartphone),
-                    NavEntry(Routes.DEALER_GRADING, "Dealer Phone Grading", Icons.Default.Grade),
-                    NavEntry(Routes.STOCK_AUDIT, "Stock Audit (IMEI Scan)", Icons.Default.QrCodeScanner)
-                ),
-                "Sales & Billing" to listOf(
-                    NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale),
-                    NavEntry(Routes.SIM_SALE, "SIM Sales Register", Icons.Default.SimCard),
-                    NavEntry(Routes.SALES_HISTORY, "Sales & Invoices", Icons.Default.History)
-                ),
-                "Accounting & Compliance" to listOf(
-                    NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance),
-                    NavEntry(Routes.DUES, "Dues Management", Icons.Default.AccountBalanceWallet),
-                    NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build),
-                    NavEntry(Routes.KYC_MANAGEMENT, "KYC Register", Icons.Default.Badge)
+            buildList {
+                add(
+                    "Workspace & Reports" to buildList {
+                        add(NavEntry(Routes.DASHBOARD, "DashBoard", Icons.Default.Home))
+                        if (activeRole.hasModulePermission(AppModuleKey.DASHBOARD_ANALYTICS, PermissionAction.VIEW))
+                            add(NavEntry(Routes.REPORTS, "Reports", Icons.Default.Analytics))
+                        if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR))
+                            add(NavEntry(Routes.CALENDAR_FOLLOWUPS, "Calendar & Follow-ups", Icons.Default.CalendarMonth))
+                        add(NavEntry(Routes.CUSTOMERS, "Customer Directory", Icons.Default.People))
+                        if (UserRole.isAdminOrOwner(activeRole.name))
+                            add(NavEntry(Routes.ROLE_PERMISSIONS, "Roles & Permissions", Icons.Default.AdminPanelSettings))
+                        add(NavEntry(Routes.MY_SHOP, "My Shop, Backup & Plan", Icons.Default.Store))
+                    }
                 )
-            )
+                add(
+                    "Purchasing & Diagnostics" to buildList {
+                        if (activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.VIEW))
+                            add(NavEntry(Routes.BUY_PHONE, "Buy Phone", Icons.Default.AddShoppingCart))
+                        if (activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW))
+                            add(NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping))
+                        if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW))
+                            add(NavEntry(Routes.BUYBACK_CALC, "Buy back guess", Icons.Default.Calculate))
+                        if (activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW))
+                            add(NavEntry(Routes.DIAGNOSTICS, "Phone check", Icons.Default.FactCheck))
+                    }
+                )
+                if (activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)) {
+                    add(
+                        "Stock & Grading" to listOf(
+                            NavEntry(Routes.READY_STOCK, "Ready to Sell & Share", Icons.Default.Inventory2),
+                            NavEntry(Routes.OVERALL_STOCK, "Inventory Management", Icons.Default.Smartphone),
+                            NavEntry(Routes.DEALER_GRADING, "Dealer Phone Grading", Icons.Default.Grade),
+                            NavEntry(Routes.STOCK_AUDIT, "Stock Audit", Icons.Default.QrCodeScanner)
+                        )
+                    )
+                }
+                add(
+                    "Sales & Accounting" to buildList {
+                        if (activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.VIEW))
+                            add(NavEntry(Routes.SELL_PHONE, "Sell Phone", Icons.Default.PointOfSale))
+                        add(NavEntry(Routes.SIM_SALE, "SIM Sales Register", Icons.Default.SimCard))
+                        if (activeRole.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW))
+                            add(NavEntry(Routes.SALES_HISTORY, "Transaction History", Icons.Default.History))
+                        if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW)) {
+                            add(NavEntry(Routes.DEALERS_LEDGER, "Dealers & Ledger", Icons.Default.AccountBalance))
+                            add(NavEntry(Routes.DUES, "Dues & Partial Payments", Icons.Default.AccountBalanceWallet))
+                        }
+                        add(NavEntry(Routes.PENDING_ITEMS, "Pending Items", Icons.Default.Build))
+                        if (activeRole.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.VIEW))
+                            add(NavEntry(Routes.KYC_MANAGEMENT, "KYC Register", Icons.Default.Badge))
+                    }
+                )
+            }.filter { it.second.isNotEmpty() }
         }
     }
 
@@ -271,7 +318,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Text("MobiCart", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
                         Text(
-                            "${currentUser?.name ?: ""} (${currentUser?.role ?: ""})",
+                            "${currentUser?.name ?: ""} (${activeRole.name})",
                             style = MaterialTheme.typography.bodySmall,
                             color = MobiColors.TextMuted
                         )
@@ -335,6 +382,11 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     },
                     actions = {
                         if (!isSeller) {
+                            if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR)) {
+                                IconButton(onClick = { navigateTo(Routes.CALENDAR_FOLLOWUPS) }) {
+                                    Icon(Icons.Default.CalendarMonth, contentDescription = "Calendar")
+                                }
+                            }
                             IconButton(onClick = {
                                 if (isPinUnlocked) vm.lockPin() else requestPin {}
                             }) {
@@ -373,7 +425,6 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                             )
                         }
                     } else {
-                        // Sticky Footer: DashBoard >> Stock >> Reports >> FeaturePicker(+) Button
                         NavigationBarItem(
                             selected = currentRoute == Routes.DASHBOARD,
                             onClick = { navigateTo(Routes.DASHBOARD) },
@@ -411,36 +462,50 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     DashboardScreen(vm = vm, onNavigate = ::navigateTo)
                 }
                 composable(Routes.REPORTS) {
-                    ReportsScreen(vm = vm, onNavigate = ::navigateTo, onRequestPin = ::requestPin)
+                    if (vm.canAccessRoute(Routes.REPORTS)) {
+                        ReportsScreen(vm = vm, onNavigate = ::navigateTo, onRequestPin = ::requestPin)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.BUY_PHONE) {
-                    BuyPhoneScreen(vm = vm, onPurchased = {
-                        navigateTo(if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK)
-                    })
+                    if (vm.canAccessRoute(Routes.BUY_PHONE)) {
+                        BuyPhoneScreen(vm = vm, onPurchased = {
+                            navigateTo(if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK)
+                        })
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.DEALER_BUY) {
-                    DealerBuyScreen(vm = vm, onCompleted = { navigateTo(Routes.OVERALL_STOCK) })
+                    if (vm.canAccessRoute(Routes.DEALER_BUY)) {
+                        DealerBuyScreen(vm = vm, onCompleted = { navigateTo(Routes.OVERALL_STOCK) })
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.BUYBACK_CALC) {
-                    BuybackCalculatorScreen(vm = vm, onProceedToBuyPhone = { navigateTo(Routes.BUY_PHONE) })
+                    if (vm.canAccessRoute(Routes.BUYBACK_CALC)) {
+                        BuybackCalculatorScreen(vm = vm, onProceedToBuyPhone = { navigateTo(Routes.BUY_PHONE) })
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.DIAGNOSTICS) {
-                    PhoneCheckScreen(vm = vm)
+                    if (vm.canAccessRoute(Routes.DIAGNOSTICS)) {
+                        PhoneCheckScreen(vm = vm)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.READY_STOCK) {
-                    ReadyStockScreen(
-                        vm = vm,
-                        onSellDevice = { dev -> navigateTo("${Routes.SELL_PHONE}?deviceId=${dev.id}") }
-                    )
+                    if (vm.canAccessRoute(Routes.READY_STOCK)) {
+                        ReadyStockScreen(
+                            vm = vm,
+                            onSellDevice = { dev -> navigateTo("${Routes.SELL_PHONE}?deviceId=${dev.id}") }
+                        )
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.OVERALL_STOCK) {
-                    OverallStockScreen(vm = vm, onRequestPin = ::requestPin)
+                    if (vm.canAccessRoute(Routes.OVERALL_STOCK)) {
+                        OverallStockScreen(vm = vm, onRequestPin = ::requestPin)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.DEALER_GRADING) {
-                    DealerGradingScreen(vm = vm)
+                    if (vm.canAccessRoute(Routes.DEALER_GRADING)) DealerGradingScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(Routes.STOCK_AUDIT) {
-                    StockAuditScreen(vm = vm)
+                    if (vm.canAccessRoute(Routes.STOCK_AUDIT)) StockAuditScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(
                     route = "${Routes.SELL_PHONE}?deviceId={deviceId}",
@@ -450,41 +515,66 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         defaultValue = null
                     })
                 ) { entry ->
-                    val devId = entry.arguments?.getString("deviceId")
-                    SellPhoneScreen(vm = vm, preselectedDeviceId = devId, onRequestPin = ::requestPin)
+                    if (vm.canAccessRoute(Routes.SELL_PHONE)) {
+                        val devId = entry.arguments?.getString("deviceId")
+                        SellPhoneScreen(vm = vm, preselectedDeviceId = devId, onRequestPin = ::requestPin)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.SELL_PHONE) {
-                    SellPhoneScreen(vm = vm, preselectedDeviceId = null, onRequestPin = ::requestPin)
+                    if (vm.canAccessRoute(Routes.SELL_PHONE)) {
+                        SellPhoneScreen(vm = vm, preselectedDeviceId = null, onRequestPin = ::requestPin)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.SIM_SALE) {
-                    SimSaleScreen(vm = vm)
+                    if (vm.canAccessRoute(Routes.SIM_SALE)) SimSaleScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(Routes.SALES_HISTORY) {
-                    SalesHistoryScreen(vm = vm, onRequestPin = ::requestPin)
+                    if (vm.canAccessRoute(Routes.SALES_HISTORY)) {
+                        SalesHistoryScreen(vm = vm, onRequestPin = ::requestPin)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.DEALERS_LEDGER) {
-                    DealersLedgerScreen(vm = vm, onRequestPin = ::requestPin)
+                    if (vm.canAccessRoute(Routes.DEALERS_LEDGER)) {
+                        DealersLedgerScreen(vm = vm, onRequestPin = ::requestPin)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.DUES) {
-                    DuesManagementScreen(vm = vm, onRequestPin = ::requestPin)
+                    if (vm.canAccessRoute(Routes.DUES)) {
+                        DuesManagementScreen(vm = vm, onRequestPin = ::requestPin)
+                    } else AccessDeniedScreen()
                 }
                 composable(Routes.PENDING_ITEMS) {
-                    PendingItemsScreen(vm = vm)
+                    if (vm.canAccessRoute(Routes.PENDING_ITEMS)) PendingItemsScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(Routes.KYC_MANAGEMENT) {
-                    KycManagementScreen(vm = vm)
+                    if (vm.canAccessRoute(Routes.KYC_MANAGEMENT)) KycManagementScreen(vm = vm) else AccessDeniedScreen()
+                }
+                composable(Routes.CALENDAR_FOLLOWUPS) {
+                    if (vm.canAccessRoute(Routes.CALENDAR_FOLLOWUPS)) CalendarFollowUpsScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(Routes.CUSTOMERS) {
-                    CustomerDirectoryScreen(vm = vm)
+                    if (vm.canAccessRoute(Routes.CUSTOMERS)) CustomerDirectoryScreen(vm = vm) else AccessDeniedScreen()
+                }
+                composable(Routes.ROLE_PERMISSIONS) {
+                    if (vm.canAccessRoute(Routes.ROLE_PERMISSIONS)) RolePermissionsScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(Routes.MY_SHOP) {
-                    MyShopAndBranchesScreen(
-                        vm = vm,
-                        onRequestPin = ::requestPin,
-                        onLogout = { vm.logout() }
-                    )
+                    if (vm.canAccessRoute(Routes.MY_SHOP)) {
+                        MyShopAndBranchesScreen(
+                            vm = vm,
+                            onRequestPin = ::requestPin,
+                            onLogout = { vm.logout() }
+                        )
+                    } else AccessDeniedScreen()
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AccessDeniedScreen() {
+    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Text("Access Denied: Your role does not have permission for this module.", color = MobiColors.RoseDanger, fontWeight = FontWeight.Bold)
     }
 }

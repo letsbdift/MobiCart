@@ -228,13 +228,15 @@ class DemoDatabaseHelper private constructor(context: Context) :
         )
         listOf(b1, b2, b3).forEach { put(Collections.BRANCHES, it.id, it) }
 
-        // 3. USERS
+        // 3. ROLES & USERS
+        DefaultRoles.builtInList.forEach { put(Collections.ROLES, it.id, it) }
+
         val users = listOf(
-            StaffUser("user-super", "Vikramaditya (Super Admin)", "superadmin@mobicart.in", "+91 98450 00001", UserRole.SUPER_ADMIN, "ALL", "approved", "1234"),
-            StaffUser("user-owner", "Aarav Sharma (Owner)", "owner@mobicart.in", "+91 98450 22334", UserRole.OWNER, "ALL", "approved", "1234"),
-            StaffUser("user-admin-kora", "Neha Verma (Branch Admin)", "neha@mobicart.in", "+91 98450 22335", UserRole.ADMIN, b1.id, "approved", "1234"),
-            StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", "+91 98450 55667", UserRole.STAFF, b2.id, "approved", "1234"),
-            StaffUser("user-staff-jaya", "Kiran Rao (Seller)", "kiran@mobicart.in", "+91 98450 88990", UserRole.STAFF, b3.id, "approved", "1234")
+            StaffUser("user-super", "Vikramaditya (Super Admin)", "superadmin@mobicart.in", "+91 98450 00001", UserRole.SUPER_ADMIN, DefaultRoles.superAdmin.id, "ALL", "default", "approved", "1234"),
+            StaffUser("user-owner", "Aarav Sharma (Owner)", "owner@mobicart.in", "+91 98450 22334", UserRole.OWNER, DefaultRoles.owner.id, "ALL", "default", "approved", "1234"),
+            StaffUser("user-admin-kora", "Neha Verma (Branch Admin)", "neha@mobicart.in", "+91 98450 22335", UserRole.ADMIN, DefaultRoles.admin.id, b1.id, "default", "approved", "1234"),
+            StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", "+91 98450 55667", UserRole.STAFF, DefaultRoles.seller.id, b2.id, "default", "approved", "1234"),
+            StaffUser("user-staff-jaya", "Kiran Rao (Seller)", "kiran@mobicart.in", "+91 98450 88990", UserRole.STAFF, DefaultRoles.seller.id, b3.id, "default", "approved", "1234")
         )
         users.forEach { put(Collections.USERS, it.id, it) }
 
@@ -829,5 +831,61 @@ class DemoDatabaseHelper private constructor(context: Context) :
 
         // 11. TAC CATALOG SEED
         TacCatalog.builtInSpecs.forEach { put(Collections.TAC_CATALOG, it.tac, it) }
+
+        // 12. FOLLOW-UPS & REMINDERS SEED
+        val followUps = listOf(
+            FollowUpReminder(
+                id = "rem-01",
+                branchId = b2.id,
+                module = "Dues Management",
+                title = "Collect ₹10,000 balance from Karthik Gowda",
+                partyName = "Karthik Gowda",
+                partyPhone = "+91 98452 77661",
+                imei = dev8.imei,
+                referenceId = "led-04",
+                scheduledAt = now + 4 * oneHour,
+                notes = "Customer promised UPI payment this afternoon",
+                createdBy = "Aarav Sharma"
+            ),
+            FollowUpReminder(
+                id = "rem-02",
+                branchId = b2.id,
+                module = "KYC Register",
+                title = "Verify Pooja Nair back-side ID proof",
+                partyName = "Pooja Nair",
+                partyPhone = "+91 97400 33445",
+                imei = dev4.imei,
+                referenceId = dev4.id,
+                scheduledAt = now - 6 * oneHour, // Overdue
+                notes = "Pending clear Aadhaar back photo",
+                createdBy = "Rohan Das"
+            ),
+            FollowUpReminder(
+                id = "rem-03",
+                branchId = b1.id,
+                module = "Dealer Buy",
+                title = "Collect 45W charger & settle Metro Wholesale due",
+                partyName = d1.shopName,
+                partyPhone = d1.phone,
+                referenceId = d1.id,
+                scheduledAt = now + 2 * oneDay,
+                notes = "Pending B2B balance ₹43,000",
+                createdBy = "Neha Verma"
+            ),
+            FollowUpReminder(
+                id = "rem-04",
+                branchId = b1.id,
+                module = "Sell Phone",
+                title = "7-Day warranty check-in with Ananya Iyer",
+                partyName = "Ananya Iyer",
+                partyPhone = "+91 98865 44321",
+                imei = dev7.imei,
+                referenceId = dev7.id,
+                scheduledAt = now + 5 * oneDay,
+                notes = "Courtesy battery & feedback follow-up",
+                createdBy = "Aarav Sharma"
+            )
+        )
+        followUps.forEach { put(Collections.FOLLOW_UPS, it.id, it) }
     }
 }

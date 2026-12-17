@@ -103,7 +103,7 @@ fun BuybackCalculatorScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Buyback Calculator", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Buy back guess", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             IconButton(onClick = { showScanner = true }) {
                 Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan IMEI", tint = MobiColors.IndigoPrimary)
             }
@@ -275,7 +275,7 @@ fun PhoneCheckScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Phone Check (13-Point Diagnostics)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Phone check (13-Point Diagnostics)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
         if (inspectable.isEmpty()) {
             Card { Text("No active inventory devices available for check.", modifier = Modifier.padding(16.dp)) }

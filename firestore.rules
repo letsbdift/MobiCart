@@ -1,0 +1,100 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function roleDoc() {
+      return get(/databases/$(database)/documents/roles/$(userDoc().roleId)).data;
+    }
+
+    function isSuperOrOwner() {
+      return isSignedIn() && (
+        userDoc().role == 'Super Admin' ||
+        userDoc().role == 'Owner'
+      );
+    }
+
+    function allowedBranch(branchId) {
+      return isSuperOrOwner() ||
+        roleDoc().branchRestriction == 'ALL_BRANCHES' ||
+        userDoc().branchId == 'ALL' ||
+        userDoc().branchId == branchId;
+    }
+
+    function hasModulePerm(moduleKey, action) {
+      return isSuperOrOwner() || (
+        roleDoc().modulePermissions[moduleKey] != null &&
+        roleDoc().modulePermissions[moduleKey][action] == true
+      );
+    }
+
+    match /roles/{roleId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperOrOwner();
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow write: if isSuperOrOwner() || request.auth.uid == uid;
+    }
+
+    match /shop_config/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperOrOwner();
+    }
+
+    match /branches/{branchId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperOrOwner();
+    }
+
+    match /devices/{deviceId} {
+      allow read: if isSignedIn() && allowedBranch(resource.data.branchId);
+      allow create: if isSignedIn() && allowedBranch(request.resource.data.branchId) &&
+        (hasModulePerm('buy_phone', 'create') || hasModulePerm('dealer_buy', 'create'));
+      allow update: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        (hasModulePerm('inventory_management', 'edit') || hasModulePerm('sell_phone', 'create') || hasModulePerm('phone_check', 'edit'));
+      allow delete: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        hasModulePerm('inventory_management', 'delete');
+    }
+
+    match /transactions/{txnId} {
+      allow read: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        hasModulePerm('transaction_history', 'view');
+      allow create: if isSignedIn() && allowedBranch(request.resource.data.branchId);
+      allow update: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        hasModulePerm('transaction_history', 'edit');
+      allow delete: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        hasModulePerm('transaction_history', 'delete');
+    }
+
+    match /ledger_entries/{entryId} {
+      allow read: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        hasModulePerm('dues_management', 'view');
+      allow write: if isSignedIn() && allowedBranch(request.resource.data.branchId) &&
+        (hasModulePerm('dues_management', 'edit') || hasModulePerm('partial_due_payments', 'create'));
+    }
+
+    match /follow_ups/{reminderId} {
+      allow read: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        roleDoc().calendarPermissions.viewCalendar == true;
+      allow create: if isSignedIn() && allowedBranch(request.resource.data.branchId) &&
+        roleDoc().calendarPermissions.createReminder == true;
+      allow update: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        (roleDoc().calendarPermissions.editReschedule == true || roleDoc().calendarPermissions.completeApprove == true);
+      allow delete: if isSignedIn() && allowedBranch(resource.data.branchId) &&
+        roleDoc().calendarPermissions.deleteReminder == true;
+    }
+
+    match /{document=**} {
+      allow read: if isSignedIn();
+      allow write: if isSuperOrOwner();
+    }
+  }
+}

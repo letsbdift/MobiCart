@@ -37,12 +37,17 @@ fun ReadyStockScreen(
     val shopConfig by vm.shopConfig.collectAsState()
     val isSeller by vm.isSellerRole.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
+    val activeRole by vm.activeRole.collectAsState()
+    val canShareStock = activeRole.hasModulePermission(AppModuleKey.SHARE_STOCK, PermissionAction.VIEW) ||
+        activeRole.hasModulePermission(AppModuleKey.SHARE_STOCK, PermissionAction.CREATE)
     val context = LocalContext.current
 
     var search by remember { mutableStateOf("") }
     var selectedGrade by remember { mutableStateOf("All") }
     var readyFilter by remember { mutableStateOf("Ready") } // "Ready", "Not Ready", "All"
     var showShareDialog by remember { mutableStateOf(false) }
+    var shareDate by remember { mutableStateOf(System.currentTimeMillis()) }
+    var shareExpiryDate by remember { mutableStateOf(System.currentTimeMillis() + 7L * 86_400_000L) }
     var previewPdfUri by remember { mutableStateOf<Uri?>(null) }
 
     previewPdfUri?.let { uri ->
@@ -75,6 +80,18 @@ fun ReadyStockScreen(
                         "Columns included: IMEI Number | Model Name | Storage | RAM | Selling Price",
                         style = MaterialTheme.typography.bodySmall,
                         color = MobiColors.TextMuted
+                    )
+                    ReusableDateField(
+                        label = "Share Date",
+                        millis = shareDate,
+                        onDateSelected = { shareDate = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    ReusableDateField(
+                        label = "Stock Offer Expiry Date",
+                        millis = shareExpiryDate,
+                        onDateSelected = { shareExpiryDate = it },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
@@ -123,10 +140,12 @@ fun ReadyStockScreen(
                 Text("Ready to Sell Stock", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("${filtered.size} phones • Grade & Status view", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
             }
-            FilledTonalButton(onClick = { showShareDialog = true }) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Share Stock")
+            if (canShareStock) {
+                FilledTonalButton(onClick = { showShareDialog = true }) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share Stock")
+                }
             }
         }
 
@@ -208,26 +227,37 @@ fun OverallStockScreen(
     onRequestPin: (() -> Unit) -> Unit
 ) {
     val devices by vm.devices.collectAsState()
+    val stockTransfers by vm.stockTransfers.collectAsState()
     val branches by vm.branches.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
     val isSeller by vm.isSellerRole.collectAsState()
+    val activeRole by vm.activeRole.collectAsState()
+    val canEditStock = activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.EDIT)
+    val canDeleteStock = activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.DELETE)
 
     var search by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("All") }
     var gradeFilter by remember { mutableStateOf("All") }
+    var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
+    var showMovements by remember { mutableStateOf(false) }
     var activeDevice by remember { mutableStateOf<PhoneDevice?>(null) }
     var transferDevice by remember { mutableStateOf<PhoneDevice?>(null) }
 
-    val filtered = remember(devices, search, statusFilter, gradeFilter) {
+    val filtered = remember(devices, search, statusFilter, gradeFilter, dateFilter) {
         devices.filter { d ->
             val ms = statusFilter == "All" || d.status == statusFilter
             val mg = gradeFilter == "All" || d.grade == gradeFilter
+            val relevantDate = if (d.status == DeviceStatus.SOLD && d.soldAt > 0L) d.soldAt else d.purchasedAt
+            val md = dateFilter.matches(relevantDate)
             val mq = search.isBlank() ||
                 d.displayTitle().contains(search, ignoreCase = true) ||
                 d.imei.contains(search) ||
                 d.customerName.contains(search, ignoreCase = true)
-            ms && mg && mq
+            ms && mg && md && mq
         }
+    }
+    val filteredMovements = remember(stockTransfers, dateFilter) {
+        stockTransfers.filter { dateFilter.matches(it.timestamp) }
     }
 
     activeDevice?.let { dev ->
@@ -305,10 +335,10 @@ fun OverallStockScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("Transfer")
                         }
-                        if (!isSeller && isPinUnlocked) {
+                        if (!isSeller && isPinUnlocked && canDeleteStock) {
                             OutlinedButton(
                                 onClick = {
-                                    vm.deleteDevice(dev.id)
+                                    vm.deleteDevice(dev)
                                     activeDevice = null
                                 },
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MobiColors.RoseDanger)
@@ -320,19 +350,21 @@ fun OverallStockScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val updated = dev.copy(
-                        status = editStatus,
-                        grade = editGrade,
-                        targetSellPrice = editSellText.toDoubleOrNull() ?: dev.targetSellPrice,
-                        minSellingPrice = if (!isSeller) (editMinPriceText.toDoubleOrNull() ?: dev.minSellingPrice) else dev.minSellingPrice,
-                        repairCost = if (!isSeller) (editRepairText.toDoubleOrNull() ?: dev.repairCost) else dev.repairCost,
-                        buyPrice = if (!isSeller && isPinUnlocked) (editBuyText.toDoubleOrNull() ?: dev.buyPrice) else dev.buyPrice,
-                        readyToSell = editStatus == DeviceStatus.IN_STOCK && dev.diagnosticPassed
-                    )
-                    vm.updateDevice(updated)
-                    activeDevice = null
-                }) { Text("Save") }
+                if (canEditStock) {
+                    Button(onClick = {
+                        val updated = dev.copy(
+                            status = editStatus,
+                            grade = editGrade,
+                            targetSellPrice = editSellText.toDoubleOrNull() ?: dev.targetSellPrice,
+                            minSellingPrice = if (!isSeller) (editMinPriceText.toDoubleOrNull() ?: dev.minSellingPrice) else dev.minSellingPrice,
+                            repairCost = if (!isSeller) (editRepairText.toDoubleOrNull() ?: dev.repairCost) else dev.repairCost,
+                            buyPrice = if (!isSeller && isPinUnlocked) (editBuyText.toDoubleOrNull() ?: dev.buyPrice) else dev.buyPrice,
+                            readyToSell = editStatus == DeviceStatus.IN_STOCK && dev.diagnosticPassed
+                        )
+                        vm.updateDevice(updated)
+                        activeDevice = null
+                    }) { Text("Save") }
+                }
             },
             dismissButton = { TextButton(onClick = { activeDevice = null }) { Text("Close") } }
         )
@@ -382,8 +414,21 @@ fun OverallStockScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Overall Stock (${filtered.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Inventory (${filtered.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            FilterChip(
+                selected = showMovements,
+                onClick = { showMovements = !showMovements },
+                label = { Text("Movements (${filteredMovements.size})") }
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        DateFilterBar(state = dateFilter, onStateChange = { dateFilter = it })
+        Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
@@ -405,46 +450,60 @@ fun OverallStockScreen(
         }
         Spacer(Modifier.height(8.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(filtered, key = { it.id }) { dev ->
-                ElevatedCard(
-                    onClick = { activeDevice = dev },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(dev.displayTitle(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatusBadge(dev.status)
-                                GradeBadge(dev.grade)
-                            }
+        if (showMovements) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filteredMovements, key = { it.id }) { xfer ->
+                    ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${xfer.deviceTitle} (IMEI: ${xfer.imei.takeLast(6)})", fontWeight = FontWeight.Bold)
+                            Text("${xfer.fromBranchName} -> ${xfer.toBranchName}", style = MaterialTheme.typography.bodySmall, color = MobiColors.IndigoPrimary)
+                            Text("By ${xfer.transferredBy} • ${Formatters.dateTime(xfer.timestamp)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                         }
-                        Text("IMEI: ${dev.imei} • ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            if (!isSeller) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Unit Cost: ", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
-                                    PinProtectedAmount(
-                                        amount = dev.totalCost(),
-                                        isUnlocked = isPinUnlocked,
-                                        onRequestUnlock = { onRequestPin {} },
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(filtered, key = { it.id }) { dev ->
+                    ElevatedCard(
+                        onClick = { activeDevice = dev },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(dev.displayTitle(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusBadge(dev.status)
+                                    GradeBadge(dev.grade)
                                 }
-                            } else {
-                                Text("Min: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning)
                             }
-                            Text(
-                                "Sell: ${Formatters.currency(dev.targetSellPrice)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MobiColors.IndigoPrimary
-                            )
+                            Text("IMEI: ${dev.imei} • ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                if (!isSeller) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Unit Cost: ", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                                        PinProtectedAmount(
+                                            amount = dev.totalCost(),
+                                            isUnlocked = isPinUnlocked,
+                                            onRequestUnlock = { onRequestPin {} },
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                } else {
+                                    Text("Min: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning)
+                                }
+                                Text(
+                                    "Sell: ${Formatters.currency(dev.targetSellPrice)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MobiColors.IndigoPrimary
+                                )
+                            }
                         }
                     }
                 }

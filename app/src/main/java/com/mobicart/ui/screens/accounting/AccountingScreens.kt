@@ -19,7 +19,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.mobicart.data.model.*
+import com.mobicart.ui.components.DateFilterBar
+import com.mobicart.ui.components.DateFilterState
+import com.mobicart.ui.components.DateRangePreset
 import com.mobicart.ui.components.DropdownField
+import com.mobicart.ui.components.ReusableDateField
+import com.mobicart.ui.components.ReusableDateTimeField
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
 import com.mobicart.util.Formatters
@@ -213,36 +218,126 @@ fun DuesManagementScreen(
     onRequestPin: (() -> Unit) -> Unit
 ) {
     val ledgerEntries by vm.ledgerEntries.collectAsState()
-    var tabIndex by remember { mutableStateOf(0) } // 0 = Customer Receivables, 1 = Dealer Payables
+    val activeRole by vm.activeRole.collectAsState()
+    val canPartialPay = activeRole.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.CREATE)
+    val canApproveDue = activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.APPROVE)
+    val canEditDue = activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.EDIT)
+    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
+    val canSeeDues = activeRole.allowsFinancial(FinancialFieldPermission.OUTSTANDING_DUES)
 
-    val receivables = remember(ledgerEntries) {
-        ledgerEntries.filter { !it.settled && it.partyType == "Customer" }
+    var tabIndex by remember { mutableStateOf(0) } // 0 = Customer Receivables, 1 = Dealer Payables
+    var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
+    var partialPayTarget by remember { mutableStateOf<LedgerEntry?>(null) }
+    var editDueTarget by remember { mutableStateOf<LedgerEntry?>(null) }
+
+    partialPayTarget?.let { entry ->
+        var paidText by remember(entry.id) { mutableStateOf((entry.amount / 2.0).toLong().coerceAtLeast(1L).toString()) }
+        var paymentDate by remember(entry.id) { mutableStateOf(System.currentTimeMillis()) }
+        var mode by remember(entry.id) { mutableStateOf(PaymentMode.UPI) }
+        var nextDueDate by remember(entry.id) { mutableStateOf(System.currentTimeMillis() + 7L * 86_400_000L) }
+        var reminderAt by remember(entry.id) { mutableStateOf<Long?>(System.currentTimeMillis() + 7L * 86_400_000L) }
+
+        AlertDialog(
+            onDismissRequest = { partialPayTarget = null },
+            title = { Text("Record Partial Due Payment", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${entry.partyName} • Outstanding: ${Formatters.currency(entry.amount)}", fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = paidText,
+                        onValueChange = { paidText = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("Payment Amount (₹) *") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                    DropdownField("Payment Mode", mode, listOf(PaymentMode.CASH, PaymentMode.UPI, PaymentMode.BANK), { mode = it })
+                    ReusableDateField("Payment Date", paymentDate, true, { paymentDate = it })
+                    ReusableDateField("Next Due Date (if balance left)", nextDueDate, true, { nextDueDate = it })
+                    if (canCreateReminder) {
+                        ReusableDateTimeField("Collection Reminder (Opt)", reminderAt, onDateTimeSelected = { reminderAt = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val amt = paidText.toDoubleOrNull() ?: 0.0
+                    if (amt <= 0.0) return@Button
+                    vm.recordPartialDuePayment(entry, amt, paymentDate, mode, nextDueDate, reminderAt)
+                    partialPayTarget = null
+                }) { Text("Save Payment") }
+            },
+            dismissButton = { TextButton(onClick = { partialPayTarget = null }) { Text("Cancel") } }
+        )
     }
-    val payables = remember(ledgerEntries) {
-        ledgerEntries.filter { !it.settled && it.partyType != "Customer" && it.entryType == "Credit" }
+
+    editDueTarget?.let { entry ->
+        var updatedDueDate by remember(entry.id) {
+            mutableStateOf(if (entry.dueDate > 0L) entry.dueDate else System.currentTimeMillis() + 7L * 86_400_000L)
+        }
+        var reminderAt by remember(entry.id) { mutableStateOf<Long?>(updatedDueDate) }
+        AlertDialog(
+            onDismissRequest = { editDueTarget = null },
+            title = { Text("Update Due Date & Reminder", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(entry.partyName, fontWeight = FontWeight.SemiBold)
+                    ReusableDateField("Due Date", updatedDueDate, true, { updatedDueDate = it })
+                    if (canCreateReminder) {
+                        ReusableDateTimeField("Collection Reminder (Opt)", reminderAt, onDateTimeSelected = { reminderAt = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.updateDueDate(entry, updatedDueDate)
+                    reminderAt?.let { remTime ->
+                        vm.saveFollowUp(
+                            FollowUpReminder(
+                                branchId = entry.branchId,
+                                module = "Dues Management",
+                                title = "Due Reminder: ${entry.partyName} (${Formatters.currency(entry.amount)})",
+                                partyName = entry.partyName,
+                                partyPhone = entry.partyPhone,
+                                imei = entry.imei,
+                                referenceId = entry.id,
+                                scheduledAt = remTime,
+                                notes = entry.description
+                            )
+                        )
+                    }
+                    editDueTarget = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editDueTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    val receivables = remember(ledgerEntries, dateFilter) {
+        ledgerEntries.filter { !it.settled && it.partyType == "Customer" && dateFilter.matches(if (it.dueDate > 0) it.dueDate else it.timestamp) }
+    }
+    val payables = remember(ledgerEntries, dateFilter) {
+        ledgerEntries.filter { !it.settled && it.partyType != "Customer" && it.entryType == "Credit" && dateFilter.matches(if (it.dueDate > 0) it.dueDate else it.timestamp) }
     }
     val list = if (tabIndex == 0) receivables else payables
     val now = System.currentTimeMillis()
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Dues Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
+        Text("Dues & Partial Payments", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        DateFilterBar(state = dateFilter, onStateChange = { dateFilter = it })
+        Spacer(Modifier.height(8.dp))
 
         TabRow(selectedTabIndex = tabIndex) {
-            Tab(
-                selected = tabIndex == 0,
-                onClick = { tabIndex = 0 },
-                text = { Text("Receivables (${receivables.size})") }
-            )
-            Tab(
-                selected = tabIndex == 1,
-                onClick = { tabIndex = 1 },
-                text = { Text("Payables (${payables.size})") }
-            )
+            Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Receivables (${receivables.size})") })
+            Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Payables (${payables.size})") })
         }
         Spacer(Modifier.height(10.dp))
 
-        if (list.isEmpty()) {
+        if (!canSeeDues) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text("Restricted: Your role does not have permission to view outstanding dues.", modifier = Modifier.padding(16.dp), color = MobiColors.RoseDanger)
+            }
+        } else if (list.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text("No pending dues in this category!", modifier = Modifier.padding(16.dp))
             }
@@ -251,26 +346,36 @@ fun DuesManagementScreen(
                 items(list, key = { it.id }) { entry ->
                     val overdue = entry.dueDate > 0L && entry.dueDate < now
                     ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.partyName, fontWeight = FontWeight.Bold)
-                                Text(entry.description, style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                                Text(
-                                    "Due: ${Formatters.date(entry.dueDate)}" + if (overdue) " (OVERDUE)" else "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (overdue) MobiColors.RoseDanger else MobiColors.TextMuted,
-                                    fontWeight = if (overdue) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(entry.partyName, fontWeight = FontWeight.Bold)
+                                    Text(entry.description, style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                                    Text(
+                                        "Due: ${Formatters.date(entry.dueDate)}" +
+                                            (if (overdue) " (OVERDUE)" else "") +
+                                            (if (entry.paidTowardDue > 0) " • Paid so far: ${Formatters.currency(entry.paidTowardDue)}" else ""),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (overdue) MobiColors.RoseDanger else MobiColors.TextMuted,
+                                        fontWeight = if (overdue) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
                                 Text(Formatters.currency(entry.amount), fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
-                                TextButton(onClick = {
-                                    onRequestPin { vm.settleDue(entry) }
-                                }) { Text("Mark Settled") }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (canPartialPay) {
+                                    FilledTonalButton(onClick = { partialPayTarget = entry }) { Text("Partial Pay") }
+                                }
+                                if (canEditDue) {
+                                    OutlinedButton(onClick = { editDueTarget = entry }) { Text("Due Date") }
+                                }
+                                if (canApproveDue) {
+                                    TextButton(onClick = { onRequestPin { vm.settleDue(entry) } }) { Text("Settle Full") }
+                                }
                             }
                         }
                     }
@@ -385,11 +490,51 @@ fun PendingItemsScreen(vm: MobiCartViewModel) {
 @Composable
 fun KycManagementScreen(vm: MobiCartViewModel) {
     val devices by vm.devices.collectAsState()
+    val activeRole by vm.activeRole.collectAsState()
+    val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
+    val canEditKyc = activeRole.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.EDIT)
     var search by remember { mutableStateOf("") }
+    var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
+    var scheduleKycDevice by remember { mutableStateOf<PhoneDevice?>(null) }
 
-    val kycDevices = remember(devices, search) {
+    scheduleKycDevice?.let { dev ->
+        var reminderAt by remember(dev.id) { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
+        var note by remember(dev.id) { mutableStateOf("Verify ID proof & agreement for ${dev.customerName}") }
+        AlertDialog(
+            onDismissRequest = { scheduleKycDevice = null },
+            title = { Text("Schedule KYC Verification", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${dev.customerName} • ${dev.displayTitle()}", fontWeight = FontWeight.SemiBold)
+                    ReusableDateTimeField("Verification Date & Time", reminderAt, allowClear = false, onDateTimeSelected = { reminderAt = it })
+                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Notes") })
+                }
+            },
+            confirmButton = {
+                Button(enabled = reminderAt != null, onClick = {
+                    vm.saveFollowUp(
+                        FollowUpReminder(
+                            branchId = dev.branchId,
+                            module = "KYC Register",
+                            title = "KYC Check: ${dev.customerName} (${dev.displayTitle()})",
+                            partyName = dev.customerName,
+                            partyPhone = dev.customerPhone,
+                            imei = dev.imei,
+                            referenceId = dev.id,
+                            scheduledAt = reminderAt!!,
+                            notes = note
+                        )
+                    ) { scheduleKycDevice = null }
+                }) { Text("Schedule") }
+            },
+            dismissButton = { TextButton(onClick = { scheduleKycDevice = null }) { Text("Cancel") } }
+        )
+    }
+
+    val kycDevices = remember(devices, search, dateFilter) {
         devices.filter {
-            it.sourceType == "Customer" && (search.isBlank() ||
+            val subDate = if (it.kycSubmittedAt > 0L) it.kycSubmittedAt else it.purchasedAt
+            it.sourceType == "Customer" && dateFilter.matches(subDate) && (search.isBlank() ||
                 it.customerName.contains(search, ignoreCase = true) ||
                 it.customerPhone.contains(search) ||
                 it.imei.contains(search) ||
@@ -398,8 +543,10 @@ fun KycManagementScreen(vm: MobiCartViewModel) {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("KYC & Agreements Vault (${kycDevices.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
+        Text("KYC Register (${kycDevices.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        DateFilterBar(state = dateFilter, onStateChange = { dateFilter = it })
+        Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
@@ -412,6 +559,7 @@ fun KycManagementScreen(vm: MobiCartViewModel) {
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(kycDevices, key = { it.id }) { dev ->
+                val subDate = if (dev.kycSubmittedAt > 0L) dev.kycSubmittedAt else dev.purchasedAt
                 ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -434,7 +582,11 @@ fun KycManagementScreen(vm: MobiCartViewModel) {
                             }
                         }
                         Text("${dev.displayTitle()} • IMEI: ${dev.imei}", style = MaterialTheme.typography.bodySmall)
-                        Text("Phone: ${dev.customerPhone} • ${dev.kycDocType}: ${dev.kycDocNumber.ifBlank { "Not entered" }}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        Text(
+                            "Phone: ${dev.customerPhone} • ${dev.kycDocType}: ${dev.kycDocNumber.ifBlank { "Not entered" }} • Submitted: ${Formatters.date(subDate)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MobiColors.TextMuted
+                        )
                         if (dev.kycImageUrls.isNotEmpty() || dev.devicePhotoUrls.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(dev.kycImageUrls + dev.devicePhotoUrls) { url ->
@@ -447,9 +599,14 @@ fun KycManagementScreen(vm: MobiCartViewModel) {
                                 }
                             }
                         }
-                        if (!dev.kycComplete) {
-                            TextButton(onClick = { vm.updateDevice(dev.copy(kycComplete = true), "KYC marked verified") }) {
-                                Text("Mark KYC Complete")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!dev.kycComplete && canEditKyc) {
+                                TextButton(onClick = {
+                                    vm.updateDevice(dev.copy(kycComplete = true), "KYC marked verified", AppModuleKey.KYC_REGISTER)
+                                }) { Text("Mark KYC Complete") }
+                            }
+                            if (canCreateReminder) {
+                                TextButton(onClick = { scheduleKycDevice = dev }) { Text("Schedule Follow-up") }
                             }
                         }
                     }

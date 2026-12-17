@@ -9,6 +9,7 @@ import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.FirebaseFirestore
 import com.mobicart.BuildConfig
 import com.mobicart.data.model.Collections
+import com.mobicart.data.model.DefaultRoles
 import com.mobicart.data.model.StaffUser
 import com.mobicart.data.model.UserRole
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -169,9 +170,9 @@ class AuthRepository @Inject constructor(
                 return Result.failure(IllegalArgumentException("Invalid Demo OTP (use 123456)"))
             }
             val demoUser = if (normalized.endsWith("55667")) {
-                StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", normalized, UserRole.STAFF, "branch-indi")
+                StaffUser("user-staff-indi", "Rohan Das (Seller)", "rohan@mobicart.in", normalized, UserRole.STAFF, DefaultRoles.seller.id, "branch-indi")
             } else {
-                StaffUser("user-owner", "Aarav Sharma (Owner)", "owner@mobicart.in", normalized, UserRole.OWNER, "ALL")
+                StaffUser("user-owner", "Aarav Sharma (Owner)", "owner@mobicart.in", normalized, UserRole.OWNER, DefaultRoles.owner.id, "ALL")
             }
             _currentStaffUser.value = demoUser
             return Result.success(demoUser)

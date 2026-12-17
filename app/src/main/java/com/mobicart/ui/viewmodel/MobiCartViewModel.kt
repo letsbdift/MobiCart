@@ -10,6 +10,7 @@ import com.mobicart.data.model.*
 import com.mobicart.data.repository.AuthRepository
 import com.mobicart.data.repository.MobiCartRepository
 import com.mobicart.data.repository.StorageRepository
+import com.mobicart.ui.navigation.Routes
 import com.mobicart.util.BackupManager
 import com.mobicart.util.Formatters
 import com.mobicart.util.GeminiModelManager
@@ -69,8 +70,20 @@ class MobiCartViewModel @Inject constructor(
 
     val currentUser: StateFlow<StaffUser?> = authRepo.currentStaffUser
 
-    val isSellerRole: StateFlow<Boolean> = currentUser.map { UserRole.isSeller(it?.role) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val roles: StateFlow<List<RoleDefinition>> = repo.rolesFlow
+        .map { if (it.isEmpty()) DefaultRoles.builtInList else it }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DefaultRoles.builtInList)
+
+    val staffUsers: StateFlow<List<StaffUser>> = repo.usersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeRole: StateFlow<RoleDefinition> = combine(currentUser, roles) { user, roleList ->
+        DefaultRoles.resolveRoleForUser(user, roleList)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DefaultRoles.seller)
+
+    val isSellerRole: StateFlow<Boolean> = activeRole.map { role ->
+        role.id == DefaultRoles.seller.id || UserRole.isSeller(role.name)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val branches: StateFlow<List<Branch>> = repo.branchesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -93,6 +106,9 @@ class MobiCartViewModel @Inject constructor(
     val allPendingItems: StateFlow<List<PendingItem>> = repo.pendingItemsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allFollowUps: StateFlow<List<FollowUpReminder>> = repo.followUpsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val stockTransfers: StateFlow<List<StockTransfer>> = repo.stockTransfersFlow
         .map { it.sortedByDescending { t -> t.timestamp } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -110,15 +126,13 @@ class MobiCartViewModel @Inject constructor(
     private val _selectedBranchId = MutableStateFlow("ALL")
     val selectedBranchId: StateFlow<String> = _selectedBranchId.asStateFlow()
 
-    val isBranchLocked: StateFlow<Boolean> = currentUser.map { user ->
-        user != null && UserRole.isSeller(user.role) && user.branchId != "ALL" && user.branchId.isNotBlank()
+    val isBranchLocked: StateFlow<Boolean> = combine(currentUser, activeRole) { user, role ->
+        user != null && !role.allowsAllBranches() && user.branchId != "ALL" && user.branchId.isNotBlank()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    // Staff PIN Security
     private val _isPinUnlocked = MutableStateFlow(false)
     val isPinUnlocked: StateFlow<Boolean> = _isPinUnlocked.asStateFlow()
 
-    // Buyback -> Buy Phone handoff state
     private val _buybackDraft = MutableStateFlow<TacSpec?>(null)
     val buybackDraft: StateFlow<TacSpec?> = _buybackDraft.asStateFlow()
     private val _buybackSuggestedOffer = MutableStateFlow<Double?>(null)
@@ -138,11 +152,11 @@ class MobiCartViewModel @Inject constructor(
             authRepo.refreshProdProfileIfSignedIn()
         }
         viewModelScope.launch {
-            currentUser.collect { user ->
+            combine(currentUser, activeRole) { user, role -> user to role }.collect { (user, role) ->
                 if (user != null) {
-                    if (UserRole.isSeller(user.role) && user.branchId.isNotBlank() && user.branchId != "ALL") {
+                    if (!role.allowsAllBranches() && user.branchId.isNotBlank() && user.branchId != "ALL") {
                         _selectedBranchId.value = user.branchId
-                        _isPinUnlocked.value = false
+                        if (UserRole.isSeller(role.name)) _isPinUnlocked.value = false
                     } else if (user.branchId.isNotBlank() && user.branchId != "ALL" && _selectedBranchId.value == "ALL") {
                         if (user.role == UserRole.ADMIN) {
                             _selectedBranchId.value = user.branchId
@@ -150,6 +164,40 @@ class MobiCartViewModel @Inject constructor(
                     }
                 }
             }
+        }
+    }
+
+    // Permission Helpers
+    fun hasPermission(module: AppModuleKey, action: PermissionAction): Boolean =
+        activeRole.value.hasModulePermission(module, action)
+
+    fun canViewFinancial(field: FinancialFieldPermission): Boolean =
+        activeRole.value.allowsFinancial(field)
+
+    fun canPerformCalendarAction(action: CalendarPermissionAction): Boolean =
+        activeRole.value.calendarPermissions.allows(action)
+
+    fun canAccessRoute(route: String): Boolean {
+        val base = route.substringBefore("?")
+        val role = activeRole.value
+        return when (base) {
+            Routes.DASHBOARD -> true
+            Routes.BUY_PHONE -> role.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.VIEW)
+            Routes.SELL_PHONE -> role.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.VIEW)
+            Routes.DEALER_BUY -> role.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW)
+            Routes.READY_STOCK, Routes.OVERALL_STOCK, Routes.DEALER_GRADING, Routes.STOCK_AUDIT ->
+                role.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)
+            Routes.REPORTS -> role.hasModulePermission(AppModuleKey.DASHBOARD_ANALYTICS, PermissionAction.VIEW) && !isSellerRole.value
+            Routes.SALES_HISTORY -> role.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW)
+            Routes.DEALERS_LEDGER, Routes.DUES -> role.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW)
+            Routes.KYC_MANAGEMENT -> role.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.VIEW)
+            Routes.BUYBACK_CALC -> role.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)
+            Routes.DIAGNOSTICS -> role.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
+            Routes.CALENDAR_FOLLOWUPS -> role.calendarPermissions.viewCalendar ||
+                role.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
+            Routes.ROLE_PERMISSIONS -> UserRole.isAdminOrOwner(role.name) && !isSellerRole.value
+            Routes.MY_SHOP, Routes.CUSTOMERS, Routes.PENDING_ITEMS, Routes.SIM_SALE -> !isSellerRole.value
+            else -> !isSellerRole.value
         }
     }
 
@@ -163,9 +211,10 @@ class MobiCartViewModel @Inject constructor(
 
     fun selectBranch(branchId: String) {
         val user = currentUser.value
-        if (user != null && UserRole.isSeller(user.role) && user.branchId != "ALL") {
+        val role = activeRole.value
+        if (user != null && !role.allowsAllBranches() && user.branchId != "ALL") {
             _selectedBranchId.value = user.branchId
-            showMessage("Seller account is locked to assigned branch.")
+            showMessage("Role restriction: locked to assigned branch.")
             return
         }
         _selectedBranchId.value = branchId
@@ -243,6 +292,16 @@ class MobiCartViewModel @Inject constructor(
         val filtered = if (b == "ALL") list else list.filter { it.branchId == b }
         filtered.sortedBy { it.resolved }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val followUps: StateFlow<List<FollowUpReminder>> = combine(allFollowUps, selectedBranchId) { list, b ->
+        val filtered = if (b == "ALL") list else list.filter { it.branchId == b || it.branchId.isBlank() }
+        filtered.sortedBy { it.scheduledAt }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val overdueFollowUpCount: StateFlow<Int> = followUps.map { list ->
+        val now = System.currentTimeMillis()
+        list.count { !it.completed && it.scheduledAt < now }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val customers: StateFlow<List<CustomerSummary>> = combine(devices, ledgerEntries) { devList, ledList ->
         val map = linkedMapOf<String, CustomerSummary>()
@@ -435,12 +494,11 @@ class MobiCartViewModel @Inject constructor(
     fun switchDemoRole(user: StaffUser) {
         authRepo.switchDemoRole(user)
         _isPinUnlocked.value = false
-        if (UserRole.isSeller(user.role)) {
+        val resolved = DefaultRoles.resolveRoleForUser(user, roles.value)
+        if (!resolved.allowsAllBranches() && user.branchId != "ALL") {
             _selectedBranchId.value = user.branchId
-        } else if (user.role == UserRole.OWNER || user.role == UserRole.SUPER_ADMIN) {
-            _selectedBranchId.value = "ALL"
         } else {
-            _selectedBranchId.value = user.branchId
+            _selectedBranchId.value = "ALL"
         }
         showMessage("Switched session to ${user.name}")
     }
@@ -475,7 +533,12 @@ class MobiCartViewModel @Inject constructor(
         return allDevices.value.firstOrNull { it.imei == clean && it.status != DeviceStatus.SOLD }
     }
 
-    fun submitCustomerPurchase(device: PhoneDevice, onDone: (PhoneDevice) -> Unit) {
+    fun submitCustomerPurchase(
+        device: PhoneDevice,
+        followUpAt: Long? = null,
+        followUpNote: String = "",
+        onDone: (PhoneDevice) -> Unit
+    ) {
         checkPurchasePlanAllowance()?.let { msg ->
             showMessage(msg)
             return
@@ -483,9 +546,27 @@ class MobiCartViewModel @Inject constructor(
         viewModelScope.launch {
             val targetBranch = if (device.branchId.isBlank() || device.branchId == "ALL") activeWriteBranchId() else device.branchId
             val prepared = device.copy(branchId = targetBranch)
-            val res = repo.buyPhoneFromCustomer(prepared)
+            val res = repo.buyPhoneFromCustomer(prepared, currentUser.value, activeRole.value)
             res.onSuccess { id ->
                 clearBuybackHandoff()
+                if (followUpAt != null && canPerformCalendarAction(CalendarPermissionAction.CREATE_REMINDER)) {
+                    repo.saveFollowUp(
+                        FollowUpReminder(
+                            branchId = targetBranch,
+                            module = "Buy Phone",
+                            title = "Follow-up: ${prepared.displayTitle()} (${prepared.customerName})",
+                            partyName = prepared.customerName,
+                            partyPhone = prepared.customerPhone,
+                            imei = prepared.imei,
+                            referenceId = id,
+                            scheduledAt = followUpAt,
+                            notes = followUpNote.ifBlank { "Purchase follow-up / KYC check" },
+                            createdBy = currentUser.value?.name.orEmpty()
+                        ),
+                        currentUser.value,
+                        activeRole.value
+                    )
+                }
                 showMessage("Device purchased & added to ${branchName(targetBranch)}")
                 onDone(prepared.copy(id = id))
             }.onFailure {
@@ -500,6 +581,8 @@ class MobiCartViewModel @Inject constructor(
         paidNow: Double,
         paymentMode: String,
         dueDays: Int,
+        transactionDate: Long = System.currentTimeMillis(),
+        followUpAt: Long? = null,
         onDone: (String) -> Unit
     ) {
         checkPurchasePlanAllowance()?.let { msg ->
@@ -507,10 +590,37 @@ class MobiCartViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            val dueDate = System.currentTimeMillis() + dueDays * 86_400_000L
+            val dueDate = transactionDate + dueDays * 86_400_000L
             val branchId = activeWriteBranchId()
-            val res = repo.bulkDealerBuy(dealer, branchId, devices, paidNow, paymentMode, dueDate)
+            val res = repo.bulkDealerBuy(
+                dealer = dealer,
+                branchId = branchId,
+                devices = devices,
+                paidNow = paidNow,
+                paymentMode = paymentMode,
+                dueDate = dueDate,
+                transactionDate = transactionDate,
+                actor = currentUser.value,
+                actorRole = activeRole.value
+            )
             res.onSuccess { batchNo ->
+                if (followUpAt != null && canPerformCalendarAction(CalendarPermissionAction.CREATE_REMINDER)) {
+                    repo.saveFollowUp(
+                        FollowUpReminder(
+                            branchId = branchId,
+                            module = "Dealer Buy",
+                            title = "Dealer follow-up: ${dealer.shopName} ($batchNo)",
+                            partyName = dealer.shopName,
+                            partyPhone = dealer.phone,
+                            referenceId = dealer.id,
+                            scheduledAt = followUpAt,
+                            notes = "Batch $batchNo (${devices.size} units)",
+                            createdBy = currentUser.value?.name.orEmpty()
+                        ),
+                        currentUser.value,
+                        activeRole.value
+                    )
+                }
                 showMessage("Added ${devices.size} phones ($batchNo) to ${branchName(branchId)}")
                 onDone(batchNo)
             }.onFailure {
@@ -532,10 +642,12 @@ class MobiCartViewModel @Inject constructor(
         dueDays: Int,
         warrantyDays: Int,
         gstNumber: String,
+        sellingDate: Long = System.currentTimeMillis(),
+        followUpAt: Long? = null,
         onSold: (Transaction) -> Unit
     ) {
         viewModelScope.launch {
-            val dueDate = System.currentTimeMillis() + dueDays * 86_400_000L
+            val dueDate = sellingDate + dueDays * 86_400_000L
             val res = repo.sellPhone(
                 device = device,
                 customerName = customerName,
@@ -549,9 +661,30 @@ class MobiCartViewModel @Inject constructor(
                 dueDate = dueDate,
                 warrantyDays = warrantyDays,
                 gstNumber = gstNumber,
-                enforceMinPriceForSeller = isSellerRole.value
+                enforceMinPriceForSeller = isSellerRole.value,
+                sellingDate = sellingDate,
+                actor = currentUser.value,
+                actorRole = activeRole.value
             )
             res.onSuccess { txn ->
+                if (followUpAt != null && canPerformCalendarAction(CalendarPermissionAction.CREATE_REMINDER)) {
+                    repo.saveFollowUp(
+                        FollowUpReminder(
+                            branchId = device.branchId,
+                            module = "Sell Phone",
+                            title = "Customer follow-up: $customerName (${device.displayTitle()})",
+                            partyName = customerName,
+                            partyPhone = customerPhone,
+                            imei = device.imei,
+                            referenceId = txn.id,
+                            scheduledAt = followUpAt,
+                            notes = "Invoice ${txn.invoiceNumber} follow-up",
+                            createdBy = currentUser.value?.name.orEmpty()
+                        ),
+                        currentUser.value,
+                        activeRole.value
+                    )
+                }
                 showMessage("Sold ${device.displayTitle()} (${txn.invoiceNumber})")
                 onSold(txn)
             }.onFailure {
@@ -560,17 +693,21 @@ class MobiCartViewModel @Inject constructor(
         }
     }
 
-    fun updateDevice(device: PhoneDevice, successMsg: String = "Device updated") {
+    fun updateDevice(
+        device: PhoneDevice,
+        successMsg: String = "Device updated",
+        module: AppModuleKey = AppModuleKey.INVENTORY_MANAGEMENT
+    ) {
         viewModelScope.launch {
-            repo.updateDevice(device)
+            repo.updateDevice(device, currentUser.value, activeRole.value, module)
                 .onSuccess { showMessage(successMsg) }
                 .onFailure { showMessage("Update error: ${it.message}") }
         }
     }
 
-    fun deleteDevice(deviceId: String) {
+    fun deleteDevice(device: PhoneDevice) {
         viewModelScope.launch {
-            repo.deleteDevice(deviceId)
+            repo.deleteDevice(device.id, device.branchId, currentUser.value, activeRole.value)
                 .onSuccess { showMessage("Device deleted") }
                 .onFailure { showMessage("Delete error: ${it.message}") }
         }
@@ -580,7 +717,7 @@ class MobiCartViewModel @Inject constructor(
         viewModelScope.launch {
             val fromName = branchName(device.branchId)
             val by = currentUser.value?.name ?: "Manager"
-            repo.transferDeviceBranch(device, fromName, toBranch, by, notes)
+            repo.transferDeviceBranch(device, fromName, toBranch, by, notes, currentUser.value, activeRole.value)
                 .onSuccess { showMessage("Transferred ${device.model} to ${toBranch.name}") }
                 .onFailure { showMessage("Transfer failed: ${it.message}") }
         }
@@ -588,7 +725,7 @@ class MobiCartViewModel @Inject constructor(
 
     fun saveDiagnostics(device: PhoneDevice, report: DiagnosticReport, onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            repo.saveDiagnosticReport(device, report)
+            repo.saveDiagnosticReport(device, report, currentUser.value, activeRole.value)
                 .onSuccess {
                     showMessage("Diagnostics saved (${report.passedCount()}/13 passed)")
                     onDone()
@@ -621,19 +758,156 @@ class MobiCartViewModel @Inject constructor(
         }
     }
 
-    fun recordDealerPayment(dealer: Dealer, amount: Double, mode: String, note: String) {
+    fun recordDealerPayment(dealer: Dealer, amount: Double, mode: String, note: String, paymentDate: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
-            repo.recordDealerPayment(dealer, amount, mode, note)
+            repo.recordDealerPayment(dealer, amount, mode, note, paymentDate, currentUser.value, activeRole.value)
                 .onSuccess { showMessage("Recorded payment of ${Formatters.currency(amount)}") }
                 .onFailure { showMessage("Payment error: ${it.message}") }
         }
     }
 
-    fun settleDue(entry: LedgerEntry) {
+    fun recordPartialDuePayment(
+        entry: LedgerEntry,
+        paidAmount: Double,
+        paymentDate: Long,
+        paymentMode: String,
+        nextDueDate: Long,
+        reminderAt: Long? = null
+    ) {
         viewModelScope.launch {
-            repo.settleLedgerDue(entry)
+            repo.recordPartialDuePayment(
+                entry = entry,
+                paidAmount = paidAmount,
+                paymentDate = paymentDate,
+                paymentMode = paymentMode,
+                nextDueDate = nextDueDate,
+                actor = currentUser.value,
+                actorRole = activeRole.value
+            ).onSuccess { updated ->
+                if (!updated.settled && reminderAt != null && canPerformCalendarAction(CalendarPermissionAction.CREATE_REMINDER)) {
+                    repo.saveFollowUp(
+                        FollowUpReminder(
+                            branchId = entry.branchId,
+                            module = "Partial Due Payments",
+                            title = "Collect remaining ₹${updated.amount.toLong()} from ${entry.partyName}",
+                            partyName = entry.partyName,
+                            partyPhone = entry.partyPhone,
+                            imei = entry.imei,
+                            referenceId = entry.id,
+                            scheduledAt = reminderAt,
+                            notes = "After partial payment of ₹${paidAmount.toLong()}",
+                            createdBy = currentUser.value?.name.orEmpty()
+                        ),
+                        currentUser.value,
+                        activeRole.value
+                    )
+                }
+                showMessage(
+                    if (updated.settled) "Due fully settled for ${entry.partyName}"
+                    else "Partial payment ₹${paidAmount.toLong()} recorded; remaining ₹${updated.amount.toLong()}"
+                )
+            }.onFailure {
+                showMessage(it.message ?: "Partial payment failed")
+            }
+        }
+    }
+
+    fun settleDue(entry: LedgerEntry, paymentDate: Long = System.currentTimeMillis()) {
+        viewModelScope.launch {
+            repo.settleLedgerDue(entry, paymentDate, currentUser.value, activeRole.value)
                 .onSuccess { showMessage("Due settled for ${entry.partyName}") }
                 .onFailure { showMessage("Failed to settle due: ${it.message}") }
+        }
+    }
+
+    fun updateDueDate(entry: LedgerEntry, newDueDate: Long) {
+        viewModelScope.launch {
+            repo.updateDueDate(entry, newDueDate, currentUser.value, activeRole.value)
+                .onSuccess { showMessage("Updated due date to ${Formatters.date(newDueDate)}") }
+                .onFailure { showMessage("Update failed: ${it.message}") }
+        }
+    }
+
+    // Calendar & Follow-up actions
+    fun saveFollowUp(reminder: FollowUpReminder, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val branchId = if (reminder.branchId.isBlank() || reminder.branchId == "ALL") activeWriteBranchId() else reminder.branchId
+            val prepared = reminder.copy(
+                branchId = branchId,
+                createdBy = reminder.createdBy.ifBlank { currentUser.value?.name.orEmpty() }
+            )
+            repo.saveFollowUp(prepared, currentUser.value, activeRole.value)
+                .onSuccess {
+                    showMessage(if (reminder.id.isBlank()) "Reminder scheduled" else "Reminder updated")
+                    onDone()
+                }
+                .onFailure { showMessage(it.message ?: "Reminder error") }
+        }
+    }
+
+    fun completeFollowUp(reminder: FollowUpReminder) {
+        viewModelScope.launch {
+            repo.completeFollowUp(reminder, currentUser.value, activeRole.value)
+                .onSuccess { showMessage("Follow-up completed") }
+                .onFailure { showMessage(it.message ?: "Action denied") }
+        }
+    }
+
+    fun deleteFollowUp(reminder: FollowUpReminder) {
+        viewModelScope.launch {
+            repo.deleteFollowUp(reminder, currentUser.value, activeRole.value)
+                .onSuccess { showMessage("Reminder deleted") }
+                .onFailure { showMessage(it.message ?: "Delete denied") }
+        }
+    }
+
+    // Role & Permission Management
+    fun saveRoleDefinition(role: RoleDefinition, onDone: () -> Unit = {}) {
+        if (!UserRole.isAdminOrOwner(activeRole.value.name) || isSellerRole.value) {
+            showMessage("Only Admins/Owners can modify roles.")
+            return
+        }
+        viewModelScope.launch {
+            repo.saveRoleDefinition(role)
+                .onSuccess {
+                    showMessage("Saved role: ${role.name}")
+                    onDone()
+                }
+                .onFailure { showMessage("Save role failed: ${it.message}") }
+        }
+    }
+
+    fun deleteRoleDefinition(role: RoleDefinition) {
+        if (role.isSystemRole) {
+            showMessage("System roles cannot be deleted.")
+            return
+        }
+        if (!UserRole.isAdminOrOwner(activeRole.value.name) || isSellerRole.value) {
+            showMessage("Only Admins/Owners can delete custom roles.")
+            return
+        }
+        viewModelScope.launch {
+            repo.deleteRoleDefinition(role.id)
+                .onSuccess { showMessage("Deleted role ${role.name}") }
+                .onFailure { showMessage("Delete role failed: ${it.message}") }
+        }
+    }
+
+    fun assignRoleToUser(user: StaffUser, role: RoleDefinition, branchId: String) {
+        if (!UserRole.isAdminOrOwner(activeRole.value.name) || isSellerRole.value) {
+            showMessage("Only Admins/Owners can assign roles.")
+            return
+        }
+        viewModelScope.launch {
+            val updated = user.copy(role = role.name, roleId = role.id, branchId = branchId)
+            repo.saveStaffUser(updated)
+                .onSuccess {
+                    if (currentUser.value?.id == updated.id) {
+                        authRepo.switchDemoRole(updated)
+                    }
+                    showMessage("Assigned ${role.name} to ${user.name}")
+                }
+                .onFailure { showMessage("Assign failed: ${it.message}") }
         }
     }
 
