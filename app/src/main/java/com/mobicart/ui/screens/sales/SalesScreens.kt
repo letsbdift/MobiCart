@@ -32,10 +32,12 @@ fun SellPhoneScreen(
     vm: MobiCartViewModel,
     preselectedDeviceId: String?,
     onRequestPin: (() -> Unit) -> Unit,
+    preselectedSaleChannel: String? = null,
     onOpenSold: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val devices by vm.devices.collectAsState()
+    val dealers by vm.dealers.collectAsState()
     val branches by vm.branches.collectAsState()
     val shopConfig by vm.shopConfig.collectAsState()
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
@@ -60,6 +62,10 @@ fun SellPhoneScreen(
     }
     val selectedDevice = sellable.firstOrNull { it.id == selectedDeviceId }
 
+    var saleChannel by remember(preselectedSaleChannel) {
+        mutableStateOf(if (preselectedSaleChannel == "Dealer") "Dealer" else "Customer")
+    }
+    var selectedDealerId by remember(dealers) { mutableStateOf(dealers.firstOrNull()?.id.orEmpty()) }
     var customerName by remember { mutableStateOf("") }
     var customerPhone by remember { mutableStateOf("") }
     var sellPriceText by remember(selectedDeviceId) {
@@ -289,11 +295,50 @@ fun SellPhoneScreen(
 
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Customer, Pricing & Payment", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    if (saleChannel == "Dealer") "Sell to Dealer (B2B Lot / Liquidation)" else "Customer, Pricing & Payment",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = saleChannel == "Customer",
+                        onClick = { saleChannel = "Customer" },
+                        label = { Text("Customer (Retail)") }
+                    )
+                    FilterChip(
+                        selected = saleChannel == "Dealer",
+                        onClick = {
+                            saleChannel = "Dealer"
+                            dealers.firstOrNull { it.id == selectedDealerId }?.let { d ->
+                                customerName = d.shopName
+                                customerPhone = d.phone
+                                if (d.gstin.isNotBlank()) gstText = d.gstin
+                            }
+                        },
+                        label = { Text("Dealer (B2B Lot)") }
+                    )
+                }
+                if (saleChannel == "Dealer" && dealers.isNotEmpty()) {
+                    val chosenDealer = dealers.firstOrNull { it.id == selectedDealerId } ?: dealers.first()
+                    DropdownField(
+                        label = "Select Verified B2B Dealer",
+                        selected = "${chosenDealer.shopName}${if (chosenDealer.isVerifiedDealer) " ✓" else ""}",
+                        options = dealers.map { "${it.shopName}${if (it.isVerifiedDealer) " ✓" else ""}" },
+                        onSelected = { label ->
+                            dealers.firstOrNull { label.startsWith(it.shopName) }?.let { d ->
+                                selectedDealerId = d.id
+                                customerName = d.shopName
+                                customerPhone = d.phone
+                                if (d.gstin.isNotBlank()) gstText = d.gstin
+                            }
+                        }
+                    )
+                }
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = { customerName = it },
-                    label = { Text("Customer Name *") },
+                    label = { Text(if (saleChannel == "Dealer") "Dealer / Business Name *" else "Customer Name *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -542,6 +587,8 @@ fun SellPhoneScreen(
                     warrantyDays = warrantyDaysText.toIntOrNull() ?: shopConfig.defaultWarrantyDays,
                     gstNumber = gstText,
                     sellingDate = sellingDate,
+                    saleChannel = saleChannel,
+                    soldToDealerId = if (saleChannel == "Dealer") selectedDealerId else "",
                     followUpAt = followUpAt,
                     reminders = saleReminders
                 ) { txn ->

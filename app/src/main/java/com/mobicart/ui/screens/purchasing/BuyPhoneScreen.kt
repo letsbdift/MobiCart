@@ -89,6 +89,7 @@ fun BuyPhoneScreen(
     var runDiagPassed by remember { mutableStateOf(true) }
     var batteryHealth by remember { mutableStateOf("90") }
     var notes by remember { mutableStateOf("") }
+    var selectedTags by remember { mutableStateOf<List<String>>(listOf("Walk-in KYC")) }
 
     var devicePhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var kycPhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -591,6 +592,19 @@ fun BuyPhoneScreen(
                     label = { Text("Condition / Intake Notes") },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text("MobiCart Tracking Tags", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(PhoneDevice.TRACKING_TAG_PRESETS) { tag ->
+                        val active = tag in selectedTags
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                selectedTags = if (active) selectedTags - tag else selectedTags + tag
+                            },
+                            label = { Text(tag) }
+                        )
+                    }
+                }
                 ReusableDateField(
                     label = "Purchase Date",
                     millis = purchaseDate,
@@ -717,6 +731,7 @@ fun BuyPhoneScreen(
             cashifySourceMode = buybackQuote?.cashifySourceMode.orEmpty(),
             cashifySyncedAt = buybackQuote?.cashifySyncedAt ?: 0L,
             buybackQuoteId = buybackQuote?.id.orEmpty(),
+            inventoryTags = selectedTags,
             notes = notes
         )
         val buyReminders = buildList {

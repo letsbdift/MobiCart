@@ -444,6 +444,8 @@ class MobiCartRepository @Inject constructor(
         gstNumber: String,
         enforceMinPriceForSeller: Boolean,
         sellingDate: Long = System.currentTimeMillis(),
+        saleChannel: String = "Customer",
+        soldToDealerId: String = "",
         actor: StaffUser? = null,
         actorRole: RoleDefinition? = null
     ): Result<Transaction> {
@@ -472,6 +474,11 @@ class MobiCartRepository @Inject constructor(
             else -> PaymentStatus.PARTIAL
         }
 
+        val updatedTags = if (saleChannel == "Dealer") {
+            (device.inventoryTags + "Dealer Liquidation").distinct()
+        } else {
+            device.inventoryTags
+        }
         val updatedDevice = device.copy(
             status = DeviceStatus.SOLD,
             readyToSell = false,
@@ -480,6 +487,9 @@ class MobiCartRepository @Inject constructor(
             warrantyDays = warrantyDays,
             soldToCustomerName = customerName,
             soldToCustomerPhone = customerPhone,
+            saleChannel = saleChannel,
+            soldToDealerId = soldToDealerId,
+            inventoryTags = updatedTags,
             paymentMode = paymentMode,
             paymentStatus = payStatus,
             paidAmount = paidAmount,

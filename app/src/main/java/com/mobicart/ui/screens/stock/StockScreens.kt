@@ -207,6 +207,14 @@ fun ReadyStockScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MobiColors.TextMuted
                         )
+                        val tags = dev.inventoryTags.orEmpty()
+                        if (tags.isNotEmpty()) {
+                            Text(
+                                "Tags: ${tags.joinToString(" • ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MobiColors.IndigoPrimary
+                            )
+                        }
                         val photoCount = (dev.devicePhotoUrls.orEmpty().size + dev.kycImageUrls.orEmpty().size)
                         if (photoCount > 0) {
                             Text(

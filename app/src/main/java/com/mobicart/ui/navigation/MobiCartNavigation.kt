@@ -30,6 +30,7 @@ import com.mobicart.ui.screens.calendar.CalendarFollowUpsScreen
 import com.mobicart.ui.screens.dashboard.DashboardScreen
 import com.mobicart.ui.screens.diagnostics.BuybackCalculatorScreen
 import com.mobicart.ui.screens.diagnostics.PhoneCheckScreen
+import com.mobicart.ui.screens.diagnostics.ToolsHubScreen
 import com.mobicart.ui.screens.purchasing.BuyPhoneScreen
 import com.mobicart.ui.screens.purchasing.DealerBuyScreen
 import com.mobicart.ui.screens.reports.ReportsScreen
@@ -53,6 +54,7 @@ object Routes {
     const val DEALER_BUY = "dealer_buy"
     const val BUYBACK_CALC = "buyback_calc"
     const val DIAGNOSTICS = "diagnostics"
+    const val TOOLS_HUB = "tools_hub"
     const val READY_STOCK = "ready_stock"
     const val OVERALL_STOCK = "overall_stock"
     const val DEALER_GRADING = "dealer_grading"
@@ -569,6 +571,13 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                             colors = navColors
                         )
                         NavigationBarItem(
+                            selected = currentRoute == Routes.TOOLS_HUB || currentRoute == Routes.DIAGNOSTICS || currentRoute == Routes.BUYBACK_CALC,
+                            onClick = { navigateTo(Routes.TOOLS_HUB) },
+                            icon = { Icon(Icons.Default.Build, contentDescription = "Diagnostics & Tools") },
+                            label = { Text("Tools") },
+                            colors = navColors
+                        )
+                        NavigationBarItem(
                             selected = currentRoute == Routes.REPORTS,
                             onClick = { navigateTo(Routes.REPORTS) },
                             icon = { Icon(Icons.Default.Analytics, contentDescription = "Reports") },
@@ -578,8 +587,8 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         NavigationBarItem(
                             selected = showFeaturePicker,
                             onClick = { showFeaturePicker = true },
-                            icon = { Icon(Icons.Default.AddCircle, contentDescription = "Feature Picker") },
-                            label = { Text("Features") },
+                            icon = { Icon(Icons.Default.MoreHoriz, contentDescription = "More") },
+                            label = { Text("More") },
                             colors = navColors
                         )
                     }
@@ -621,6 +630,11 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         PhoneCheckScreen(vm = vm)
                     } else AccessDeniedScreen()
                 }
+                composable(Routes.TOOLS_HUB) {
+                    if (vm.canAccessRoute(Routes.TOOLS_HUB)) {
+                        ToolsHubScreen(vm = vm, onNavigate = ::navigateTo)
+                    } else AccessDeniedScreen()
+                }
                 composable(Routes.READY_STOCK) {
                     if (vm.canAccessRoute(Routes.READY_STOCK)) {
                         ReadyStockScreen(
@@ -642,18 +656,27 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     if (vm.canAccessRoute(Routes.STOCK_AUDIT)) StockAuditScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(
-                    route = "${Routes.SELL_PHONE}?deviceId={deviceId}",
-                    arguments = listOf(navArgument("deviceId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    })
+                    route = "${Routes.SELL_PHONE}?deviceId={deviceId}&saleChannel={saleChannel}",
+                    arguments = listOf(
+                        navArgument("deviceId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument("saleChannel") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
                 ) { entry ->
                     if (vm.canAccessRoute(Routes.SELL_PHONE)) {
                         val devId = entry.arguments?.getString("deviceId")
+                        val channel = entry.arguments?.getString("saleChannel")
                         SellPhoneScreen(
                             vm = vm,
                             preselectedDeviceId = devId,
+                            preselectedSaleChannel = channel,
                             onRequestPin = ::requestPin,
                             onOpenSold = { navigateTo(Routes.SOLD) }
                         )

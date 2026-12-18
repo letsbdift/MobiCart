@@ -114,6 +114,32 @@ fun DealerBuyScreen(
                     dealers.firstOrNull { it.shopName == name }?.let { selectedDealerId = it.id }
                 }
             )
+            selectedDealer?.let { d ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (d.isVerifiedDealer) MobiColors.EmeraldSuccess.copy(alpha = 0.12f) else MobiColors.AmberWarning.copy(alpha = 0.12f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (d.isVerifiedDealer) "B2B Verified Dealer (${d.verificationCode.ifBlank { d.gstin }})"
+                            else "Pending Dealer Verification • GSTIN: ${d.gstin.ifBlank { "Not set" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (d.isVerifiedDealer) MobiColors.EmeraldSuccess else MobiColors.AmberWarning
+                        )
+                        if (!d.isVerifiedDealer) {
+                            TextButton(onClick = { vm.verifyDealer(d) }) {
+                                Text("Verify Now")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Add Item to Batch Card
@@ -188,6 +214,11 @@ fun DealerBuyScreen(
                             readyToSell = currentGrade == DeviceGrade.A,
                             buyPrice = buy,
                             targetSellPrice = sell,
+                            inventoryTags = if (selectedDealer?.isVerifiedDealer == true) {
+                                listOf("B2B Verified Lot", "Dealer Liquidation")
+                            } else {
+                                listOf("Dealer Liquidation")
+                            },
                             diagnosticPassed = currentGrade == DeviceGrade.A
                         )
                         batchDevices = batchDevices + item

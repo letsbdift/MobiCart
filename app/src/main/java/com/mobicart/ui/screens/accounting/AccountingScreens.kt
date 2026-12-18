@@ -171,7 +171,22 @@ fun DealersLedgerScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MobiColors.TextMuted
                             )
-                            TextButton(onClick = { paymentDealer = dealer }) { Text("Record Pay") }
+                            Row {
+                                if (!dealer.isVerifiedDealer) {
+                                    TextButton(onClick = { onRequestPin { vm.verifyDealer(dealer) } }) {
+                                        Text("Verify B2B")
+                                    }
+                                } else {
+                                    Text(
+                                        "Verified ✓",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MobiColors.EmeraldSuccess,
+                                        modifier = Modifier.padding(end = 8.dp, top = 12.dp)
+                                    )
+                                }
+                                TextButton(onClick = { paymentDealer = dealer }) { Text("Record Pay") }
+                            }
                         }
                     }
                 }

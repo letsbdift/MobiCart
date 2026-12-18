@@ -209,8 +209,22 @@ data class PhoneDevice(
     var cashifySourceMode: String = "",
     var cashifySyncedAt: Long = 0L,
     var buybackQuoteId: String = "",
+    var inventoryTags: List<String> = emptyList(),
+    var saleChannel: String = "Customer", // "Customer" or "Dealer"
+    var soldToDealerId: String = "",
     var notes: String = ""
 ) {
+    companion object {
+        val TRACKING_TAG_PRESETS = listOf(
+            "Walk-in KYC",
+            "B2B Verified Lot",
+            "Ready for Retail",
+            "Dealer Liquidation",
+            "High Margin",
+            "QC Cleared",
+            "Box Missing"
+        )
+    }
     fun totalCost(): Double = buyPrice + repairCost
     fun netProfit(): Double = if (status == DeviceStatus.SOLD) (soldPrice - discount - totalCost()) else 0.0
     fun displayTitle(): String = listOf<String?>(brand, model, storage)
@@ -276,6 +290,10 @@ data class Dealer(
     var phone: String = "",
     var address: String = "",
     var gstin: String = "",
+    var isVerifiedDealer: Boolean = false,
+    var verificationCode: String = "",
+    var verifiedBy: String = "",
+    var verifiedAt: Long = 0L,
     var totalPurchased: Double = 0.0,
     var totalPaid: Double = 0.0,
     var currentBalance: Double = 0.0,

@@ -258,6 +258,8 @@ class MobiCartViewModel @Inject constructor(
             Routes.KYC_MANAGEMENT -> role.hasModulePermission(AppModuleKey.KYC_REGISTER, PermissionAction.VIEW)
             Routes.BUYBACK_CALC -> role.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)
             Routes.DIAGNOSTICS -> role.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
+            Routes.TOOLS_HUB -> !isSellerRole.value || role.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW) ||
+                role.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)
             Routes.CALENDAR_FOLLOWUPS -> role.calendarPermissions.viewCalendar ||
                 role.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
             Routes.ROLE_PERMISSIONS -> UserRole.isAdminOrOwner(role.name) && !isSellerRole.value
@@ -863,6 +865,8 @@ class MobiCartViewModel @Inject constructor(
         warrantyDays: Int,
         gstNumber: String,
         sellingDate: Long = System.currentTimeMillis(),
+        saleChannel: String = "Customer",
+        soldToDealerId: String = "",
         followUpAt: Long? = null,
         reminders: List<BuySellReminderDraft> = emptyList(),
         onSold: (Transaction) -> Unit
@@ -884,6 +888,8 @@ class MobiCartViewModel @Inject constructor(
                 gstNumber = gstNumber,
                 enforceMinPriceForSeller = isSellerRole.value,
                 sellingDate = sellingDate,
+                saleChannel = saleChannel,
+                soldToDealerId = soldToDealerId,
                 actor = currentUser.value,
                 actorRole = activeRole.value
             )
@@ -1007,6 +1013,18 @@ class MobiCartViewModel @Inject constructor(
                 }
                 .onFailure { showMessage("Save dealer failed: ${it.message}") }
         }
+    }
+
+    fun verifyDealer(dealer: Dealer) {
+        val code = dealer.verificationCode.ifBlank { "MKD-${dealer.id.takeLast(4).uppercase().ifBlank { "B2B" }}" }
+        saveDealer(
+            dealer.copy(
+                isVerifiedDealer = true,
+                verificationCode = code,
+                verifiedBy = currentUser.value?.name ?: "Admin",
+                verifiedAt = System.currentTimeMillis()
+            )
+        )
     }
 
     fun recordDealerPayment(dealer: Dealer, amount: Double, mode: String, note: String, paymentDate: Long = System.currentTimeMillis()) {
