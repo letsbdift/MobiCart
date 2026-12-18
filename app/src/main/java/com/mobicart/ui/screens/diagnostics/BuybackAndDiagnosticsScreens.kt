@@ -475,7 +475,11 @@ fun BuybackCalculatorScreen(
                                 "Grade=$conditionGrade, Age=$ageBracket, Box=$hasBox, Charger=$hasCharger, " +
                                 "Issues=[ScreenOK=$screenOk, BodyOK=$bodyOk, CameraOK=$cameraOk, BatteryOK=$batteryOk], " +
                                 "Cashify=$activeCashifyRateAmount"
-                            vm.askGeminiBuyback(summary)
+                            vm.askGeminiBuyback(
+                                modelSummary = summary,
+                                estimatedOffer = finalOfferAmount,
+                                typicalRetail = selectedSpec.typicalRetailPrice
+                            )
                         }
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))

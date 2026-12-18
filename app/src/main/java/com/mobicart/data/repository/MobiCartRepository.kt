@@ -451,6 +451,9 @@ class MobiCartRepository @Inject constructor(
             authorizeModule(actor, actorRole, AppModuleKey.SELL_PHONE, PermissionAction.CREATE, device.branchId)
                 .onFailure { return Result.failure(it) }
         }
+        if (device.status == DeviceStatus.SOLD) {
+            return Result.failure(IllegalStateException("This device (${device.imei}) is already marked as Sold."))
+        }
         val netSelling = (sellingPrice - discount).coerceAtLeast(0.0)
         if (enforceMinPriceForSeller && device.minSellingPrice > 0.0 && netSelling < device.minSellingPrice) {
             return Result.failure(
@@ -551,6 +554,44 @@ class MobiCartRepository @Inject constructor(
                 .onFailure { return Result.failure(it) }
         }
         return genericRepo.updateDocument(Collections.DEVICES, device.id, device)
+    }
+
+    suspend fun updatePurchaseRecord(
+        device: PhoneDevice,
+        linkedPurchaseTxn: Transaction? = null,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            val invAuth = authorizeModule(actor, actorRole, AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.EDIT, device.branchId)
+            val buyAuth = authorizeModule(actor, actorRole, AppModuleKey.BUY_PHONE, PermissionAction.EDIT, device.branchId)
+            if (invAuth.isFailure && buyAuth.isFailure) {
+                return Result.failure(invAuth.exceptionOrNull() ?: SecurityException("Edit permission required."))
+            }
+        }
+        genericRepo.updateDocument(Collections.DEVICES, device.id, device)
+            .onFailure { return Result.failure(it) }
+
+        if (linkedPurchaseTxn != null && linkedPurchaseTxn.id.isNotBlank() && device.status != DeviceStatus.SOLD) {
+            val dueAmt = (device.buyPrice - device.paidAmount).coerceAtLeast(0.0)
+            val updatedTxn = linkedPurchaseTxn.copy(
+                itemTitle = device.displayTitle(),
+                imei = device.imei,
+                partyName = device.customerName.ifBlank { device.dealerName }.ifBlank { linkedPurchaseTxn.partyName },
+                partyPhone = device.customerPhone.ifBlank { linkedPurchaseTxn.partyPhone },
+                amount = device.buyPrice,
+                paidAmount = device.paidAmount,
+                cashAmount = device.cashPaid,
+                upiAmount = device.upiPaid,
+                dueAmount = dueAmt,
+                paymentMode = device.paymentMode,
+                paymentStatus = device.paymentStatus,
+                timestamp = device.purchasedAt,
+                notes = device.notes
+            )
+            genericRepo.updateDocument(Collections.TRANSACTIONS, linkedPurchaseTxn.id, updatedTxn)
+        }
+        return Result.success(Unit)
     }
 
     suspend fun deleteDevice(
@@ -683,18 +724,25 @@ class MobiCartRepository @Inject constructor(
         if (paidAmount <= 0.0) {
             return Result.failure(IllegalArgumentException("Payment amount must be greater than zero."))
         }
-        val remaining = (entry.amount - paidAmount).coerceAtLeast(0.0)
+        if (paidAmount > entry.amount + 0.01) {
+            return Result.failure(
+                IllegalArgumentException("Payment amount cannot exceed outstanding due (₹${entry.amount.toLong()}).")
+            )
+        }
+        val effectivePaid = paidAmount.coerceAtMost(entry.amount)
+        val remaining = (entry.amount - effectivePaid).let { if (it < 0.01) 0.0 else it }
         val isSettled = remaining <= 0.0
         val updated = entry.copy(
             amount = remaining,
             originalAmount = if (entry.originalAmount > 0) entry.originalAmount else entry.amount,
-            paidTowardDue = entry.paidTowardDue + paidAmount,
+            paidTowardDue = entry.paidTowardDue + effectivePaid,
             balanceAfter = remaining,
             settled = isSettled,
             lastPaymentAt = paymentDate,
             dueDate = if (!isSettled && nextDueDate > 0L) nextDueDate else entry.dueDate
         )
         genericRepo.updateDocument(Collections.LEDGER_ENTRIES, entry.id, updated)
+            .onFailure { return Result.failure(it) }
 
         // Log payment receipt entry in ledger
         genericRepo.addDocument(
@@ -706,7 +754,7 @@ class MobiCartRepository @Inject constructor(
                 partyName = entry.partyName,
                 partyPhone = entry.partyPhone,
                 entryType = "Debit",
-                amount = paidAmount,
+                amount = effectivePaid,
                 balanceAfter = remaining,
                 paymentMode = paymentMode,
                 referenceId = entry.id,

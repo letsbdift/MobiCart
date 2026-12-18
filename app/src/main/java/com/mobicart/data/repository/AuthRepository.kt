@@ -1,13 +1,16 @@
 package com.mobicart.data.repository
 
 import android.app.Activity
+import android.content.Context
 import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.gson.Gson
 import com.mobicart.BuildConfig
+import com.mobicart.MobiCartApp
 import com.mobicart.data.model.Collections
 import com.mobicart.data.model.DefaultRoles
 import com.mobicart.data.model.ShopConfig
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,9 +38,41 @@ class AuthRepository @Inject constructor(
     private val genericRepo: GenericRepository
 ) {
     private val authScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _currentStaffUser = MutableStateFlow<StaffUser?>(
+    private val gson = Gson()
+
+    private fun sessionPrefs() = runCatching {
+        val ctx = genericRepo.context ?: MobiCartApp.instance
+        ctx.getSharedPreferences("mobicart_session_cache", Context.MODE_PRIVATE)
+    }.getOrNull()
+
+    private fun loadCachedApprovedUser(uid: String): StaffUser? {
+        if (uid.isBlank()) return null
+        return runCatching {
+            val prefs = sessionPrefs() ?: return null
+            val cachedUid = prefs.getString("cached_uid", null)
+            val json = prefs.getString("cached_user_json", null)
+            if (cachedUid != uid || json.isNullOrBlank()) return null
+            gson.fromJson(json, StaffUser::class.java)?.takeIf { it.isApproved() }?.copy(id = uid)
+        }.getOrNull()
+    }
+
+    private fun saveCachedUser(user: StaffUser?) {
+        runCatching {
+            val prefs = sessionPrefs() ?: return
+            if (user == null || !user.isApproved()) {
+                prefs.edit().remove("cached_uid").remove("cached_user_json").apply()
+            } else {
+                prefs.edit()
+                    .putString("cached_uid", user.id)
+                    .putString("cached_user_json", gson.toJson(user))
+                    .apply()
+            }
+        }
+    }
+
+    private fun restoreInitialUser(): StaffUser? {
         if (BuildConfig.IS_DEMO) {
-            StaffUser(
+            return StaffUser(
                 id = "user-owner",
                 name = "Aarav Sharma (Owner)",
                 email = "owner@mobicart.in",
@@ -46,9 +82,18 @@ class AuthRepository @Inject constructor(
                 status = "approved",
                 pinCode = "1234"
             )
-        } else null
-    )
+        }
+        val fbUser = auth.currentUser ?: return null
+        return loadCachedApprovedUser(fbUser.uid)
+    }
+
+    private val _currentStaffUser = MutableStateFlow(restoreInitialUser())
     val currentStaffUser: StateFlow<StaffUser?> = _currentStaffUser.asStateFlow()
+
+    private val _isSessionChecking = MutableStateFlow(
+        !BuildConfig.IS_DEMO && auth.currentUser != null && _currentStaffUser.value == null
+    )
+    val isSessionChecking: StateFlow<Boolean> = _isSessionChecking.asStateFlow()
 
     private var pendingVerificationId: String? = null
 
@@ -91,10 +136,13 @@ class AuthRepository @Inject constructor(
             val profile = fetchOrBuildProdProfile(firebaseUser.uid, cleanEmail, firebaseUser.phoneNumber.orEmpty(), createPendingIfMissing = true)
             approvalGateError(profile)?.let { err ->
                 auth.signOut()
+                saveCachedUser(null)
                 _currentStaffUser.value = null
                 return Result.failure(Exception(err))
             }
+            saveCachedUser(profile)
             _currentStaffUser.value = profile
+            _isSessionChecking.value = false
             Result.success(profile)
         } catch (e: Exception) {
             Result.failure(e)
@@ -168,9 +216,11 @@ class AuthRepository @Inject constructor(
                 runCatching {
                     firestore.collection(Collections.SHOP_CONFIG).document("default").set(ShopConfig()).await()
                 }
+                saveCachedUser(profile)
                 _currentStaffUser.value = profile
             } else {
                 auth.signOut()
+                saveCachedUser(null)
                 _currentStaffUser.value = null
             }
             Result.success(profile)
@@ -216,10 +266,13 @@ class AuthRepository @Inject constructor(
                             val err = approvalGateError(profile)
                             if (err != null) {
                                 auth.signOut()
+                                saveCachedUser(null)
                                 _currentStaffUser.value = null
                                 onError(err)
                             } else {
+                                saveCachedUser(profile)
                                 _currentStaffUser.value = profile
+                                _isSessionChecking.value = false
                                 onAutoVerified(profile)
                             }
                         }
@@ -272,10 +325,13 @@ class AuthRepository @Inject constructor(
             val profile = fetchOrBuildProdProfile(uid, "", normalized, createPendingIfMissing = true)
             approvalGateError(profile)?.let { err ->
                 auth.signOut()
+                saveCachedUser(null)
                 _currentStaffUser.value = null
                 return Result.failure(Exception(err))
             }
+            saveCachedUser(profile)
             _currentStaffUser.value = profile
+            _isSessionChecking.value = false
             Result.success(profile)
         } catch (e: Exception) {
             Result.failure(e)
@@ -319,20 +375,36 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    suspend fun refreshProdProfileIfSignedIn(): StaffUser? {
-        if (BuildConfig.IS_DEMO) return _currentStaffUser.value
-        val user = auth.currentUser ?: return null
-        return try {
+    suspend fun refreshProdProfileIfSignedIn(): StaffUser? = withContext(Dispatchers.IO) {
+        if (BuildConfig.IS_DEMO) {
+            _isSessionChecking.value = false
+            return@withContext _currentStaffUser.value
+        }
+        val user = auth.currentUser
+        if (user == null) {
+            saveCachedUser(null)
+            _currentStaffUser.value = null
+            _isSessionChecking.value = false
+            return@withContext null
+        }
+        return@withContext try {
             val profile = fetchOrBuildProdProfile(user.uid, user.email ?: "", user.phoneNumber ?: "", createPendingIfMissing = false)
             if (approvalGateError(profile) != null) {
                 auth.signOut()
+                saveCachedUser(null)
                 _currentStaffUser.value = null
-                return null
+                _isSessionChecking.value = false
+                return@withContext null
             }
+            saveCachedUser(profile)
             _currentStaffUser.value = profile
+            _isSessionChecking.value = false
             profile
         } catch (_: Exception) {
-            null
+            val fallback = _currentStaffUser.value ?: loadCachedApprovedUser(user.uid)
+            _currentStaffUser.value = fallback
+            _isSessionChecking.value = false
+            fallback
         }
     }
 
@@ -403,7 +475,9 @@ class AuthRepository @Inject constructor(
     fun logout() {
         if (!BuildConfig.IS_DEMO) {
             auth.signOut()
+            saveCachedUser(null)
         }
+        _isSessionChecking.value = false
         _currentStaffUser.value = null
     }
 }

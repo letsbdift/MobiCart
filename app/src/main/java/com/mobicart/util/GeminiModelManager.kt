@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -20,8 +21,8 @@ import java.net.URL
 /**
  * Dynamic Gemini Model Configuration & Resilience Manager.
  * Queries Google's ModelService.ListModels, scores & selects active/secondary models,
- * supports SSE streaming with google_search grounding + non-streaming fallbacks, and
- * self-heals when any model returns 404 or unsupported-method errors.
+ * supports SSE streaming with google_search grounding + non-streaming v1beta/v1 fallbacks,
+ * skips Gemini 2.5 thinking parts cleanly, and self-heals on 404/unsupported-method errors.
  */
 object GeminiModelManager {
     private const val TAG = "GeminiModelManager"
@@ -32,9 +33,16 @@ object GeminiModelManager {
     private const val KEY_AVAILABLE_MODELS = "gemini_available_models"
     private const val KEY_LAST_FETCHED = "gemini_models_last_fetched"
 
-    const val DEFAULT_ACTIVE_MODEL = "gemini-2.0-flash"
-    const val DEFAULT_SECONDARY_MODEL = "gemini-1.5-flash"
-    val DEFAULT_MODELS = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro")
+    const val DEFAULT_ACTIVE_MODEL = "gemini-2.5-flash"
+    const val DEFAULT_SECONDARY_MODEL = "gemini-2.0-flash"
+    val DEFAULT_MODELS = listOf(
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-1.5-flash",
+        "gemini-1.5-pro"
+    )
 
     private val _activeModelFlow = MutableStateFlow(DEFAULT_ACTIVE_MODEL)
     val activeModelFlow: StateFlow<String> = _activeModelFlow.asStateFlow()
@@ -63,6 +71,7 @@ object GeminiModelManager {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_API_KEY, key.trim())
+            .putLong(KEY_LAST_FETCHED, 0L)
             .apply()
     }
 
@@ -113,7 +122,8 @@ object GeminiModelManager {
     fun scoreModel(name: String): Int {
         val lower = name.lowercase()
         return when {
-            lower.contains("2.5-flash") -> 100
+            lower.contains("2.5-flash") && !lower.contains("lite") -> 100
+            lower.contains("2.5-flash-lite") -> 98
             lower.contains("2.0-flash") && !lower.contains("lite") -> 95
             lower.contains("2.0-flash-lite") -> 90
             lower.contains("1.5-flash") && !lower.contains("8b") -> 85
@@ -152,6 +162,48 @@ object GeminiModelManager {
             .apply()
     }
 
+    fun extractFriendlyError(raw: String?): String {
+        val msg = raw?.trim().orEmpty()
+        if (msg.isBlank()) return "Network or service unavailable"
+        return try {
+            val jsonStart = msg.indexOf('{')
+            if (jsonStart >= 0) {
+                val obj = JSONObject(msg.substring(jsonStart))
+                val apiMsg = obj.optJSONObject("error")?.optString("message").orEmpty()
+                if (apiMsg.isNotBlank()) return apiMsg
+                val regexMsg = Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(msg)?.groupValues?.getOrNull(1).orEmpty()
+                if (regexMsg.isNotBlank()) return regexMsg
+            }
+            msg
+        } catch (_: Exception) {
+            Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(msg)?.groupValues?.getOrNull(1) ?: msg
+        }
+    }
+
+    private fun isModelUnsupportedError(errMsg: String): Boolean {
+        val lower = errMsg.lowercase()
+        return lower.contains("404") ||
+            lower.contains("is not found") ||
+            lower.contains("not supported for generatecontent") ||
+            lower.contains("deprecated")
+    }
+
+    private fun isFatalKeyOrAuthError(errMsg: String): Boolean {
+        val lower = errMsg.lowercase()
+        return lower.contains("api key not valid") ||
+            lower.contains("api_key_invalid") ||
+            lower.contains("permission_denied") ||
+            lower.contains("http 403")
+    }
+
+    private fun readStreamText(stream: InputStream?): String {
+        return try {
+            stream?.let { BufferedReader(InputStreamReader(it)).use { br -> br.readText() } }.orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     suspend fun refreshAvailableModels(context: Context): Result<List<String>> = withContext(Dispatchers.IO) {
         val key = getApiKey(context)
         if (key.isBlank()) return@withContext Result.failure(IllegalStateException("Gemini API key not configured"))
@@ -165,10 +217,12 @@ object GeminiModelManager {
                 readTimeout = 10_000
             }
             val code = conn.responseCode
-            val body = BufferedReader(InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream)).readText()
+            val body = readStreamText(if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream))
+            conn.disconnect()
             if (code !in 200..299) {
-                _lastFetchErrorFlow.value = "HTTP $code: $body"
-                return@withContext Result.failure(Exception("ModelService error ($code): $body"))
+                val friendly = "HTTP $code: ${extractFriendlyError(body)}"
+                _lastFetchErrorFlow.value = friendly
+                return@withContext Result.failure(Exception(friendly))
             }
             val arr = JSONObject(body).optJSONArray("models") ?: JSONArray()
             val models = mutableListOf<String>()
@@ -196,8 +250,9 @@ object GeminiModelManager {
             }
             Result.success(_availableModelsFlow.value)
         } catch (e: Exception) {
-            _lastFetchErrorFlow.value = e.message
-            Result.failure(e)
+            val friendly = extractFriendlyError(e.message)
+            _lastFetchErrorFlow.value = friendly
+            Result.failure(Exception(friendly))
         } finally {
             _isFetchingFlow.value = false
         }
@@ -212,54 +267,87 @@ object GeminiModelManager {
         val key = getApiKey(context)
         if (key.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("Add your Gemini API key in My Shop & Branches to enable AI queries.")
+                IllegalStateException("Gemini API key not set in My Shop & Branches")
             )
+        }
+
+        // Sync live models for this key if not fetched yet
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getLong(KEY_LAST_FETCHED, 0L) == 0L) {
+            refreshAvailableModels(context).onFailure { syncErr ->
+                val msg = syncErr.message.orEmpty()
+                if (isFatalKeyOrAuthError(msg)) {
+                    return@withContext Result.failure(Exception(msg))
+                }
+            }
         }
 
         val models = getModelsToTry(context)
         var lastErr: Exception? = null
 
         for (model in models) {
+            var modelInvalidated = false
+
             // 1. SSE Streaming (with search -> without search)
             for (useSearch in listOf(true, false)) {
                 val streamRes = tryStreamGenerate(key, model, prompt, systemInstruction, useSearch, onChunk)
                 if (streamRes.isSuccess) return@withContext streamRes
                 val errMsg = streamRes.exceptionOrNull()?.message.orEmpty()
-                if (errMsg.contains("404") || errMsg.contains("not found", ignoreCase = true) || errMsg.contains("not supported", ignoreCase = true)) {
+                if (isFatalKeyOrAuthError(errMsg)) {
+                    return@withContext Result.failure(Exception(extractFriendlyError(errMsg)))
+                }
+                if (isModelUnsupportedError(errMsg)) {
                     markModelFailed(context, model, errMsg)
+                    modelInvalidated = true
                     break
                 }
-                lastErr = streamRes.exceptionOrNull() as? Exception
+                lastErr = Exception(extractFriendlyError(errMsg))
             }
+            if (modelInvalidated) continue
 
-            // 2. Non-streaming generateContent fallback (with search -> without search)
-            for (useSearch in listOf(true, false)) {
-                val syncRes = trySyncGenerate(key, model, prompt, systemInstruction, useSearch)
+            // 2. Non-streaming generateContent fallback (v1beta -> v1 plain)
+            val syncModes = listOf(
+                Triple("v1beta", true, false),
+                Triple("v1", false, false)
+            )
+            for ((apiVer, includeSystem, useSearch) in syncModes) {
+                val syncRes = trySyncGenerate(key, model, prompt, systemInstruction, apiVer, includeSystem, useSearch)
                 if (syncRes.isSuccess) return@withContext syncRes
                 val errMsg = syncRes.exceptionOrNull()?.message.orEmpty()
-                if (errMsg.contains("404") || errMsg.contains("not found", ignoreCase = true) || errMsg.contains("not supported", ignoreCase = true)) {
+                if (isFatalKeyOrAuthError(errMsg)) {
+                    return@withContext Result.failure(Exception(extractFriendlyError(errMsg)))
+                }
+                if (isModelUnsupportedError(errMsg)) {
                     markModelFailed(context, model, errMsg)
                     break
                 }
-                lastErr = syncRes.exceptionOrNull() as? Exception
+                lastErr = Exception(extractFriendlyError(errMsg))
             }
         }
-        Result.failure(lastErr ?: Exception("Gemini request failed across all candidate models"))
+        Result.failure(lastErr ?: Exception("Unable to fetch response across candidate models"))
     }
 
     private fun buildRequestPayload(
         prompt: String,
         systemInstruction: String,
+        includeSystemInstruction: Boolean,
         useSearch: Boolean
     ): JSONObject {
+        val effectivePrompt = if (includeSystemInstruction || systemInstruction.isBlank()) {
+            prompt
+        } else {
+            "$systemInstruction\n\n$prompt"
+        }
         return JSONObject().apply {
-            put("systemInstruction", JSONObject().apply {
-                put("parts", JSONArray().apply { put(JSONObject().put("text", systemInstruction)) })
-            })
+            if (includeSystemInstruction && systemInstruction.isNotBlank()) {
+                put("systemInstruction", JSONObject().apply {
+                    put("parts", JSONArray().apply { put(JSONObject().put("text", systemInstruction)) })
+                })
+            }
             put("contents", JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "user")
-                    put("parts", JSONArray().apply { put(JSONObject().put("text", prompt)) })
+                    put("parts", JSONArray().apply { put(JSONObject().put("text", effectivePrompt)) })
                 })
             })
             put("generationConfig", JSONObject().apply {
@@ -282,9 +370,10 @@ object GeminiModelManager {
         useSearch: Boolean,
         onChunk: (suspend (String) -> Unit)?
     ): Result<String> {
+        var conn: HttpURLConnection? = null
         return try {
             val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?key=$apiKey&alt=sse")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "text/event-stream")
@@ -292,11 +381,13 @@ object GeminiModelManager {
                 connectTimeout = 15_000
                 readTimeout = 120_000
             }
-            OutputStreamWriter(conn.outputStream).use { it.write(buildRequestPayload(prompt, systemInstruction, useSearch).toString()) }
+            OutputStreamWriter(conn.outputStream).use {
+                it.write(buildRequestPayload(prompt, systemInstruction, includeSystemInstruction = true, useSearch = useSearch).toString())
+            }
             val code = conn.responseCode
             if (code !in 200..299) {
-                val err = BufferedReader(InputStreamReader(conn.errorStream)).readText()
-                return Result.failure(Exception("HTTP $code: $err"))
+                val err = readStreamText(conn.errorStream ?: conn.inputStream)
+                return Result.failure(Exception("HTTP $code: ${extractFriendlyError(err)}"))
             }
 
             val fullResponse = StringBuilder()
@@ -318,7 +409,9 @@ object GeminiModelManager {
                             val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
                             if (parts != null) {
                                 for (i in 0 until parts.length()) {
-                                    val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                    val part = parts.optJSONObject(i) ?: continue
+                                    if (part.optBoolean("thought", false)) continue
+                                    val t = part.optString("text").orEmpty()
                                     if (t.isNotEmpty()) {
                                         fullResponse.append(t)
                                         if (onChunk != null) {
@@ -354,7 +447,9 @@ object GeminiModelManager {
             if (resultText.isBlank()) Result.failure(Exception("Empty SSE stream response"))
             else Result.success(resultText)
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(Exception(extractFriendlyError(e.message ?: e.javaClass.simpleName)))
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -363,28 +458,44 @@ object GeminiModelManager {
         model: String,
         prompt: String,
         systemInstruction: String,
+        apiVersion: String,
+        includeSystemInstruction: Boolean,
         useSearch: Boolean
     ): Result<String> {
+        var conn: HttpURLConnection? = null
         return try {
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            val url = URL("https://generativelanguage.googleapis.com/$apiVersion/models/$model:generateContent?key=$apiKey")
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
                 doOutput = true
                 connectTimeout = 15_000
                 readTimeout = 120_000
             }
-            OutputStreamWriter(conn.outputStream).use { it.write(buildRequestPayload(prompt, systemInstruction, useSearch).toString()) }
+            OutputStreamWriter(conn.outputStream).use {
+                it.write(buildRequestPayload(prompt, systemInstruction, includeSystemInstruction, useSearch).toString())
+            }
             val code = conn.responseCode
-            val body = BufferedReader(InputStreamReader(if (code in 200..299) conn.inputStream else conn.errorStream)).readText()
-            if (code !in 200..299) return Result.failure(Exception("HTTP $code: $body"))
+            val body = readStreamText(if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream))
+            if (code !in 200..299) return Result.failure(Exception("HTTP $code: ${extractFriendlyError(body)}"))
 
             val candidate = JSONObject(body).optJSONArray("candidates")?.optJSONObject(0)
-            val text = candidate?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text").orEmpty()
+            val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
+            val textBuilder = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    textBuilder.append(part.optString("text").orEmpty())
+                }
+            }
+            val text = textBuilder.toString().trim()
             if (text.isBlank()) return Result.failure(Exception("Empty Gemini response"))
-            Result.success(text.trim())
+            Result.success(text)
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(Exception(extractFriendlyError(e.message ?: e.javaClass.simpleName)))
+        } finally {
+            conn?.disconnect()
         }
     }
 }

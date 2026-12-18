@@ -153,7 +153,7 @@ fun DashboardScreen(
                         ) {
                             Icon(Icons.Default.AddShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Buy phone", fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("Buy", fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                     if (canSell) {
@@ -628,7 +628,7 @@ fun DashboardScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Tap \"Buy phone\" to add your first purchase.",
+                            "Tap \"Buy\" to add your first purchase.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MobiColors.TextMuted,
                             textAlign = TextAlign.Center

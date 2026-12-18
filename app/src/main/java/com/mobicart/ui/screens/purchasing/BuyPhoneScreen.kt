@@ -108,7 +108,9 @@ fun BuyPhoneScreen(
     var partialPaymentNote by remember { mutableStateOf("") }
     var partialPaymentAt by remember { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
     val activeRole by vm.activeRole.collectAsState()
-    val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
+    val canPickCustomDate = activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.CREATE) ||
+        activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.EDIT) ||
+        activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
     val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER) ||
         activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.CREATE)
 

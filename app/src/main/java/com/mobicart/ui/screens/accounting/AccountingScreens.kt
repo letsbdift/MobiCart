@@ -4,8 +4,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -231,40 +233,72 @@ fun DuesManagementScreen(
     var editDueTarget by remember { mutableStateOf<LedgerEntry?>(null) }
 
     partialPayTarget?.let { entry ->
-        var paidText by remember(entry.id) { mutableStateOf((entry.amount / 2.0).toLong().coerceAtLeast(1L).toString()) }
+        var paidText by remember(entry.id) { mutableStateOf((entry.amount / 2.0).toLong().coerceAtLeast(1L).coerceAtMost(entry.amount.toLong().coerceAtLeast(1L)).toString()) }
         var paymentDate by remember(entry.id) { mutableStateOf(System.currentTimeMillis()) }
         var mode by remember(entry.id) { mutableStateOf(PaymentMode.UPI) }
         var nextDueDate by remember(entry.id) { mutableStateOf(System.currentTimeMillis() + 7L * 86_400_000L) }
         var reminderAt by remember(entry.id) { mutableStateOf<Long?>(System.currentTimeMillis() + 7L * 86_400_000L) }
+        val enteredAmt = paidText.toDoubleOrNull()
+        val isAmtValid = enteredAmt != null && enteredAmt > 0.0 && enteredAmt <= entry.amount + 0.01
+        val previewRemaining = (entry.amount - (enteredAmt ?: 0.0)).coerceAtLeast(0.0).let { if (it < 0.01) 0.0 else it }
 
         AlertDialog(
             onDismissRequest = { partialPayTarget = null },
             title = { Text("Record Partial Due Payment", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text("${entry.partyName} • Outstanding: ${Formatters.currency(entry.amount)}", fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         value = paidText,
                         onValueChange = { paidText = it.filter { c -> c.isDigit() || c == '.' } },
                         label = { Text("Payment Amount (₹) *") },
+                        isError = paidText.isNotBlank() && !isAmtValid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    if (paidText.isNotBlank() && !isAmtValid) {
+                        Text(
+                            "Enter an amount between ₹1 and ${Formatters.currency(entry.amount)}",
+                            color = MobiColors.RoseDanger,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    } else {
+                        Text(
+                            if (previewRemaining <= 0.0) "Status after save: Fully Settled"
+                            else "Remaining Balance: ${Formatters.currency(previewRemaining)}",
+                            color = if (previewRemaining <= 0.0) MobiColors.EmeraldSuccess else MobiColors.IndigoPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     DropdownField("Payment Mode", mode, listOf(PaymentMode.CASH, PaymentMode.UPI, PaymentMode.BANK), { mode = it })
-                    ReusableDateField("Payment Date", paymentDate, true, { paymentDate = it })
-                    ReusableDateField("Next Due Date (if balance left)", nextDueDate, true, { nextDueDate = it })
-                    if (canCreateReminder) {
-                        ReusableDateTimeField("Collection Reminder (Opt)", reminderAt, onDateTimeSelected = { reminderAt = it })
+                    ReusableDateField("Payment Date", paymentDate, true, { paymentDate = it }, modifier = Modifier.fillMaxWidth())
+                    if (previewRemaining > 0.0) {
+                        ReusableDateField("Next Due Date (if balance left)", nextDueDate, true, { nextDueDate = it }, modifier = Modifier.fillMaxWidth())
+                        if (canCreateReminder) {
+                            ReusableDateTimeField("Collection Reminder (Opt)", reminderAt, onDateTimeSelected = { reminderAt = it }, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val amt = paidText.toDoubleOrNull() ?: 0.0
-                    if (amt <= 0.0) return@Button
-                    vm.recordPartialDuePayment(entry, amt, paymentDate, mode, nextDueDate, reminderAt)
-                    partialPayTarget = null
-                }) { Text("Save Payment") }
+                Button(
+                    enabled = isAmtValid,
+                    onClick = {
+                        val amt = enteredAmt ?: return@Button
+                        if (amt <= 0.0 || amt > entry.amount + 0.01) {
+                            vm.showMessage("Enter a valid payment up to ${Formatters.currency(entry.amount)}")
+                            return@Button
+                        }
+                        val nextRem = if (previewRemaining > 0.0) reminderAt else null
+                        vm.recordPartialDuePayment(entry, amt.coerceAtMost(entry.amount), paymentDate, mode, nextDueDate, nextRem)
+                        partialPayTarget = null
+                    }
+                ) { Text("Save Payment") }
             },
             dismissButton = { TextButton(onClick = { partialPayTarget = null }) { Text("Cancel") } }
         )

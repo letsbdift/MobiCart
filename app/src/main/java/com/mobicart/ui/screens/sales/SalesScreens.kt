@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -30,7 +31,8 @@ import com.mobicart.util.Formatters
 fun SellPhoneScreen(
     vm: MobiCartViewModel,
     preselectedDeviceId: String?,
-    onRequestPin: (() -> Unit) -> Unit
+    onRequestPin: (() -> Unit) -> Unit,
+    onOpenSold: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val devices by vm.devices.collectAsState()
@@ -43,11 +45,18 @@ fun SellPhoneScreen(
         devices.filter { it.status == DeviceStatus.IN_STOCK || it.status == DeviceStatus.RESERVED }
     }
 
-    var selectedDeviceId by remember(sellable, preselectedDeviceId) {
+    var selectedDeviceId by remember {
         mutableStateOf(
             preselectedDeviceId?.takeIf { id -> sellable.any { it.id == id } }
                 ?: sellable.firstOrNull()?.id.orEmpty()
         )
+    }
+    LaunchedEffect(sellable, preselectedDeviceId) {
+        if (preselectedDeviceId != null && sellable.any { it.id == preselectedDeviceId }) {
+            selectedDeviceId = preselectedDeviceId
+        } else if (sellable.none { it.id == selectedDeviceId }) {
+            selectedDeviceId = sellable.firstOrNull()?.id.orEmpty()
+        }
     }
     val selectedDevice = sellable.firstOrNull { it.id == selectedDeviceId }
 
@@ -60,7 +69,8 @@ fun SellPhoneScreen(
     var warrantyDaysText by remember(selectedDeviceId, shopConfig) {
         mutableStateOf((selectedDevice?.warrantyDays ?: shopConfig.defaultWarrantyDays).toString())
     }
-    var gstText by remember(shopConfig) { mutableStateOf(shopConfig.gstin) }
+    @Suppress("USELESS_ELVIS")
+    var gstText by remember(shopConfig.id, shopConfig.gstin) { mutableStateOf((shopConfig.gstin as String?) ?: "") }
 
     var paymentMode by remember { mutableStateOf(PaymentMode.UPI) }
     var cashSplitText by remember { mutableStateOf("") }
@@ -76,7 +86,9 @@ fun SellPhoneScreen(
     var partialPaymentNote by remember { mutableStateOf("") }
     var partialPaymentAt by remember { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
     val activeRole by vm.activeRole.collectAsState()
-    val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
+    val canPickCustomDate = activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.CREATE) ||
+        activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.EDIT) ||
+        activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
     val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER) ||
         activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.CREATE)
     var showScanner by remember { mutableStateOf(false) }
@@ -156,6 +168,15 @@ fun SellPhoneScreen(
                     ) {
                         Text("Share Bill on WhatsApp")
                     }
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            completedSale = null
+                            onOpenSold()
+                        }
+                    ) {
+                        Text("View in Sold Register")
+                    }
                 }
             },
             confirmButton = {
@@ -193,29 +214,47 @@ fun SellPhoneScreen(
         }
 
         if (sellable.isEmpty()) {
-            Card { Text("No in-stock devices available to sell in this branch.", modifier = Modifier.padding(16.dp)) }
-            return@Column
-        }
-
-        DropdownField(
-            label = "Select In-Stock Device",
-            selected = selectedDevice?.let { "${it.displayTitle()} (${it.imei.takeLast(6)})" } ?: "",
-            options = sellable.map { "${it.displayTitle()} (${it.imei.takeLast(6)})" },
-            onSelected = { label ->
-                sellable.firstOrNull { "${it.displayTitle()} (${it.imei.takeLast(6)})" == label }
-                    ?.let { selectedDeviceId = it.id }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "No in-stock devices available to sell in this branch.",
+                    modifier = Modifier.padding(16.dp),
+                    color = MobiColors.TextMuted
+                )
             }
-        )
+        } else {
+            @Suppress("USELESS_ELVIS")
+            fun safeSellLabel(d: PhoneDevice): String {
+                val tail = (d.imei as String?).orEmpty().takeLast(6).ifBlank { "NoIMEI" }
+                return "${d.displayTitle()} ($tail)"
+            }
 
-        selectedDevice?.let { dev ->
-            val estProfit = netSale - dev.totalCost()
-            ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(dev.displayTitle(), fontWeight = FontWeight.Bold)
-                        GradeBadge(dev.grade)
-                    }
-                    Text("IMEI: ${dev.imei} • ${dev.ram}/${dev.storage}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+            DropdownField(
+                label = "Select In-Stock Device",
+                selected = selectedDevice?.let(::safeSellLabel) ?: "",
+                options = sellable.map(::safeSellLabel),
+                onSelected = { label ->
+                    sellable.firstOrNull { safeSellLabel(it) == label }
+                        ?.let { selectedDeviceId = it.id }
+                }
+            )
+
+            selectedDevice?.let { dev ->
+                val estProfit = netSale - dev.totalCost()
+                @Suppress("USELESS_ELVIS")
+                val safeImei = (dev.imei as String?).orEmpty()
+                @Suppress("USELESS_ELVIS")
+                val safeRam = (dev.ram as String?).orEmpty()
+                @Suppress("USELESS_ELVIS")
+                val safeStorage = (dev.storage as String?).orEmpty()
+                @Suppress("USELESS_ELVIS")
+                val safeGrade = (dev.grade as String?).orEmpty().ifBlank { DeviceGrade.A }
+                ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(dev.displayTitle(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            GradeBadge(safeGrade)
+                        }
+                        Text("IMEI: $safeImei • $safeRam/$safeStorage • ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
                     if (dev.minSellingPrice > 0) {
                         Text("Admin Minimum Price: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning, fontWeight = FontWeight.Bold)
                     }
@@ -360,6 +399,43 @@ fun SellPhoneScreen(
                     onDateSelected = { sellingDate = it },
                     modifier = Modifier.fillMaxWidth()
                 )
+                val previewPaid = when (paymentMode) {
+                    PaymentMode.SPLIT -> (cashSplitText.toDoubleOrNull() ?: 0.0) + (upiSplitText.toDoubleOrNull() ?: 0.0)
+                    PaymentMode.DUE -> paidNowText.toDoubleOrNull() ?: 0.0
+                    else -> netSale
+                }
+                val previewDue = (netSale - previewPaid).coerceAtLeast(0.0)
+                if (sellPrice > 0.0) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFF0FDF4)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Net Payable", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                                Text(Formatters.currency(netSale), fontWeight = FontWeight.Bold, color = Color(0xFF134E35))
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Paid Now", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                                Text(Formatters.currency(previewPaid), fontWeight = FontWeight.Bold, color = MobiColors.EmeraldSuccess)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Balance Due", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                                Text(
+                                    Formatters.currency(previewDue),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (previewDue > 0.0) MobiColors.RoseDanger else MobiColors.EmeraldSuccess
+                                )
+                            }
+                        }
+                    }
+                }
                 if (canCreateReminder) {
                     HorizontalDivider()
                     Text("Transaction Reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -428,6 +504,10 @@ fun SellPhoneScreen(
                     PaymentMode.DUE -> paidNowText.toDoubleOrNull() ?: 0.0
                     else -> netSale
                 }
+                if (paidNow > netSale + 0.01) {
+                    vm.showMessage("Paid amount (${Formatters.currency(paidNow)}) cannot exceed Net Payable (${Formatters.currency(netSale)}).")
+                    return@Button
+                }
                 val saleReminders = buildList {
                     if (remindMissingAccessory && missingAccessoryAt != null) {
                         add(
@@ -482,6 +562,7 @@ fun SellPhoneScreen(
             Icon(Icons.Default.ReceiptLong, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text("Complete Sale & Generate Invoice")
+        }
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -627,6 +708,16 @@ fun SalesHistoryScreen(
     var typeFilter by remember { mutableStateOf(if (isSeller) TransactionType.PHONE_SALE else "All") }
     var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    var inspectDevice by remember { mutableStateOf<PhoneDevice?>(null) }
+
+    inspectDevice?.let { dev ->
+        PurchaseAndDeviceDetailDialog(
+            device = dev,
+            vm = vm,
+            onRequestPin = onRequestPin,
+            onDismiss = { inspectDevice = null }
+        )
+    }
 
     previewPdf?.let { (uri, title) ->
         PdfPreviewDialog(pdfUri = uri, title = title, onDismiss = { previewPdf = null })
@@ -691,7 +782,11 @@ fun SalesHistoryScreen(
             items(filtered, key = { it.id }) { txn ->
                 val dev = devices.firstOrNull { it.id == txn.deviceId }
                 val br = branches.firstOrNull { it.id == txn.branchId }
-                ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                ElevatedCard(
+                    onClick = { if (dev != null) inspectDevice = dev },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("${txn.invoiceNumber} • ${txn.type}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
@@ -700,6 +795,13 @@ fun SalesHistoryScreen(
                         Text(txn.itemTitle, fontWeight = FontWeight.SemiBold)
                         Text("${txn.partyName} • IMEI: ${txn.imei.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
                         Text("Amount: ${Formatters.currency(txn.amount)} (${txn.paymentMode})", fontWeight = FontWeight.Bold)
+                        if (dev != null && (txn.type == TransactionType.CUSTOMER_BUY || txn.type == TransactionType.DEALER_BUY)) {
+                            Text(
+                                "Tap to view full Purchase Details & ${(dev.devicePhotoUrls.orEmpty().size + dev.kycImageUrls.orEmpty().size)} photo(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MobiColors.TealAccent
+                            )
+                        }
                         if (!isSeller && txn.type == TransactionType.PHONE_SALE) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Profit: ", style = MaterialTheme.typography.labelSmall)

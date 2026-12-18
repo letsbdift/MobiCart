@@ -52,7 +52,9 @@ fun DealerBuyScreen(
     var transactionDate by remember { mutableStateOf(System.currentTimeMillis()) }
     var followUpAt by remember { mutableStateOf<Long?>(null) }
     val activeRole by vm.activeRole.collectAsState()
-    val canPickCustomDate = activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
+    val canPickCustomDate = activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.CREATE) ||
+        activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.EDIT) ||
+        activeRole.calendarPermissions.allows(CalendarPermissionAction.CUSTOM_TXN_DATE)
     val canCreateReminder = activeRole.calendarPermissions.allows(CalendarPermissionAction.CREATE_REMINDER)
     var showScanner by remember { mutableStateOf(false) }
 

@@ -10,6 +10,7 @@ import org.mockito.Mockito.mock
 import com.mobicart.ui.components.DateFilterState
 import com.mobicart.ui.components.DateRangePreset
 import com.mobicart.ui.components.extract15DigitImei
+import com.mobicart.ui.screens.sales.buildSoldPhoneRecords
 import com.mobicart.util.BackupManager
 import com.mobicart.util.CashifySyncEngine
 import com.mobicart.util.ExcelXlsxExporter
@@ -345,5 +346,119 @@ class MobiCartCoreTest {
         val manual = fresh.copy(sourceMode = CashifySourceMode.MANUAL_WEBVIEW, fetchedAt = now)
         assertTrue(CashifySyncEngine.formatFreshnessLabel(manual, now).startsWith("Manual Capture"))
         assertNull(CashifySyncEngine.parsePublicQuoteFromHtml("<html>cf-turnstile captcha</html>"))
+    }
+
+    @Test
+    fun `gemini model manager extracts friendly error messages from json responses`() {
+        val raw = """HTTP 400: {"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"""
+        assertEquals("API key not valid. Please pass a valid API key.", GeminiModelManager.extractFriendlyError(raw))
+        assertEquals("Network or service unavailable", GeminiModelManager.extractFriendlyError(null))
+        assertTrue(GeminiModelManager.scoreModel("gemini-2.5-flash-lite") > GeminiModelManager.scoreModel("gemini-2.0-flash"))
+    }
+
+    @Test
+    fun `partial due payment validates bounds updates balance and prevents overpayment`() = runBlocking {
+        var updatedLedger: LedgerEntry? = null
+        val fakeGeneric = object : GenericRepository(mock(FirebaseFirestore::class.java), mock(android.content.Context::class.java)) {
+            override fun <T : Any> getCollectionInternal(
+                collectionPath: String,
+                clazz: Class<T>
+            ): kotlinx.coroutines.flow.Flow<List<T>> = kotlinx.coroutines.flow.emptyFlow()
+
+            override suspend fun updateDocument(collectionPath: String, id: String, item: Any): Result<Unit> {
+                if (collectionPath == Collections.LEDGER_ENTRIES) updatedLedger = item as? LedgerEntry
+                return Result.success(Unit)
+            }
+
+            override suspend fun <T : Any> addDocument(collectionPath: String, item: T): Result<String> =
+                Result.success("receipt-1")
+        }
+        val repo = MobiCartRepository(fakeGeneric)
+        val cashier = StaffUser(id = "u-cashier", role = UserRole.CASHIER, roleId = DefaultRoles.cashier.id, branchId = "branch-indi", status = UserApprovalStatus.APPROVED)
+        val admin = StaffUser(id = "u-admin", role = UserRole.ADMIN, roleId = DefaultRoles.admin.id, branchId = "branch-indi", status = UserApprovalStatus.APPROVED)
+        val dueEntry = LedgerEntry(
+            id = "due-1",
+            branchId = "branch-indi",
+            partyType = "Customer",
+            partyName = "Kiran",
+            entryType = "Credit",
+            amount = 5000.0,
+            originalAmount = 5000.0
+        )
+
+        assertTrue(repo.recordPartialDuePayment(dueEntry, 0.0, 1000L, PaymentMode.CASH, 2000L, cashier, DefaultRoles.cashier).isFailure)
+        assertTrue(repo.recordPartialDuePayment(dueEntry, 6000.0, 1000L, PaymentMode.CASH, 2000L, admin, DefaultRoles.admin).isFailure)
+
+        val res = repo.recordPartialDuePayment(dueEntry, 2000.0, 1_700_000_000_000L, PaymentMode.UPI, 1_700_500_000_000L, cashier, DefaultRoles.cashier)
+        assertTrue(res.isSuccess)
+        val resultEntry = res.getOrThrow()
+        assertEquals(3000.0, resultEntry.amount, 0.01)
+        assertEquals(2000.0, resultEntry.paidTowardDue, 0.01)
+        assertFalse(resultEntry.settled)
+        assertEquals(3000.0, updatedLedger?.amount ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun `sold module builds deduplicated records links transactions dues and rejects duplicate sales`() = runBlocking {
+        val fakeGeneric = object : GenericRepository(mock(FirebaseFirestore::class.java), mock(android.content.Context::class.java)) {
+            override fun <T : Any> getCollectionInternal(
+                collectionPath: String,
+                clazz: Class<T>
+            ): kotlinx.coroutines.flow.Flow<List<T>> = kotlinx.coroutines.flow.emptyFlow()
+        }
+        val repo = MobiCartRepository(fakeGeneric)
+        val seller = StaffUser(id = "u-s", role = UserRole.STAFF, roleId = DefaultRoles.seller.id, branchId = "b1", status = UserApprovalStatus.APPROVED)
+        val alreadySold = PhoneDevice(id = "d1", branchId = "b1", imei = "356789111234567", status = DeviceStatus.SOLD)
+
+        val dupSaleResult = repo.sellPhone(
+            device = alreadySold,
+            customerName = "Buyer",
+            customerPhone = "9999999999",
+            sellingPrice = 25000.0,
+            discount = 0.0,
+            paidAmount = 25000.0,
+            cashAmount = 0.0,
+            upiAmount = 25000.0,
+            paymentMode = PaymentMode.UPI,
+            dueDate = 1000L,
+            warrantyDays = 7,
+            gstNumber = "",
+            enforceMinPriceForSeller = true,
+            actor = seller,
+            actorRole = DefaultRoles.seller
+        )
+        assertTrue(dupSaleResult.isFailure)
+
+        val soldOlder = PhoneDevice(
+            id = "d-old",
+            branchId = "b1",
+            imei = "356789111234567",
+            brand = "Apple",
+            model = "iPhone 14",
+            status = DeviceStatus.SOLD,
+            buyPrice = 30000.0,
+            soldPrice = 40000.0,
+            soldAt = 1000L,
+            purchasedAt = 500L
+        )
+        val soldLatest = soldOlder.copy(
+            id = "d-new",
+            soldAt = 2000L,
+            devicePhotoUrls = listOf("p1", "p2")
+        )
+        val activeDevice = PhoneDevice(id = "d-act", branchId = "b1", imei = "860000991234567", status = DeviceStatus.IN_STOCK)
+        val purTxn = Transaction(id = "t-buy", type = TransactionType.CUSTOMER_BUY, deviceId = "d-new", imei = "356789111234567", invoiceNumber = "PUR-1001")
+        val saleTxn = Transaction(id = "t-sell", type = TransactionType.PHONE_SALE, deviceId = "d-new", imei = "356789111234567", invoiceNumber = "INV-1001", amount = 40000.0, dueAmount = 10000.0, paidAmount = 30000.0, timestamp = 2000L)
+        val dueLedger = LedgerEntry(id = "l-1", referenceId = "t-sell", partyType = "Customer", entryType = "Credit", imei = "356789111234567", amount = 4000.0, settled = false)
+
+        val records = buildSoldPhoneRecords(listOf(soldOlder, soldLatest, activeDevice), listOf(purTxn, saleTxn), listOf(dueLedger))
+        assertEquals(1, records.size)
+        val rec = records.first()
+        assertEquals("d-new", rec.device.id)
+        assertEquals("PUR-1001", rec.purchaseTransaction?.invoiceNumber)
+        assertEquals("INV-1001", rec.saleTransaction.invoiceNumber)
+        assertEquals(36000.0, rec.totalPaidAmount, 0.01)
+        assertEquals(4000.0, rec.outstandingDueAmount, 0.01)
+        assertEquals(PaymentStatus.PARTIAL, rec.resolvedPaymentStatus)
     }
 }

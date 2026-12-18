@@ -403,7 +403,12 @@ fun MyShopAndBranchesScreen(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             GeminiModelManager.saveApiKey(context, geminiKey)
-                            vm.showMessage("Gemini API key saved")
+                            vm.showMessage("Gemini API key saved — syncing models...")
+                            scope.launch {
+                                GeminiModelManager.refreshAvailableModels(context)
+                                    .onSuccess { vm.showMessage("Key saved & synced ${it.size} Gemini models") }
+                                    .onFailure { vm.showMessage("Key saved (sync note: ${it.message})") }
+                            }
                         }
                     ) { Text("Save Key") }
                     OutlinedButton(

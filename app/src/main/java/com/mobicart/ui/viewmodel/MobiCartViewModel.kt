@@ -75,6 +75,7 @@ class MobiCartViewModel @Inject constructor(
 ) : ViewModel() {
 
     val currentUser: StateFlow<StaffUser?> = authRepo.currentStaffUser
+    val isSessionChecking: StateFlow<Boolean> = authRepo.isSessionChecking
 
     val roles: StateFlow<List<RoleDefinition>> = repo.rolesFlow
         .map { list ->
@@ -178,14 +179,14 @@ class MobiCartViewModel @Inject constructor(
 
     init {
         GeminiModelManager.init(appContext)
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             authRepo.refreshProdProfileIfSignedIn()
         }
         // Scheduled 6-hour background Cashify sync worker for cached SKU benchmarks
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             while (isActive) {
-                delay(10_000L)
-                if (currentUser.value != null) {
+                delay(20_000L)
+                if (currentUser.value != null && !isSellerRole.value) {
                     val catalog = (tacSpecs.value + TacCatalog.builtInSpecs).distinctBy { it.tac }.take(5)
                     val existing = cashifyRates.value
                     catalog.forEach { spec ->
@@ -242,6 +243,9 @@ class MobiCartViewModel @Inject constructor(
             Routes.DASHBOARD -> true
             Routes.BUY_PHONE -> role.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.VIEW)
             Routes.SELL_PHONE -> role.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.VIEW)
+            Routes.SOLD -> role.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW) ||
+                role.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.VIEW) ||
+                role.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)
             Routes.DEALER_BUY -> role.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW)
             Routes.READY_STOCK, Routes.OVERALL_STOCK, Routes.DEALER_GRADING, Routes.STOCK_AUDIT ->
                 role.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)
@@ -940,6 +944,18 @@ class MobiCartViewModel @Inject constructor(
         }
     }
 
+    fun updatePurchaseRecord(
+        device: PhoneDevice,
+        linkedPurchaseTxn: Transaction? = null,
+        successMsg: String = "Purchase record updated"
+    ) {
+        viewModelScope.launch {
+            repo.updatePurchaseRecord(device, linkedPurchaseTxn, currentUser.value, activeRole.value)
+                .onSuccess { showMessage(successMsg) }
+                .onFailure { showMessage("Update error: ${it.message}") }
+        }
+    }
+
     fun deleteDevice(device: PhoneDevice) {
         viewModelScope.launch {
             repo.deleteDevice(device.id, device.branchId, currentUser.value, activeRole.value)
@@ -1020,22 +1036,25 @@ class MobiCartViewModel @Inject constructor(
                 actorRole = activeRole.value
             ).onSuccess { updated ->
                 if (!updated.settled && reminderAt != null && canPerformCalendarAction(CalendarPermissionAction.CREATE_REMINDER)) {
-                    repo.saveFollowUp(
-                        FollowUpReminder(
-                            branchId = entry.branchId,
-                            module = "Partial Due Payments",
-                            title = "Collect remaining ₹${updated.amount.toLong()} from ${entry.partyName}",
-                            partyName = entry.partyName,
-                            partyPhone = entry.partyPhone,
-                            imei = entry.imei,
-                            referenceId = entry.id,
-                            scheduledAt = reminderAt,
-                            notes = "After partial payment of ₹${paidAmount.toLong()}",
-                            createdBy = currentUser.value?.name.orEmpty()
-                        ),
-                        currentUser.value,
-                        activeRole.value
-                    )
+                    runCatching {
+                        repo.saveFollowUp(
+                            FollowUpReminder(
+                                branchId = entry.branchId,
+                                module = "Partial Due Payments",
+                                category = ReminderCategory.PARTIAL_PAYMENT,
+                                title = "Collect remaining ₹${updated.amount.toLong()} from ${entry.partyName}",
+                                partyName = entry.partyName,
+                                partyPhone = entry.partyPhone,
+                                imei = entry.imei,
+                                referenceId = entry.id,
+                                scheduledAt = reminderAt,
+                                notes = "After partial payment of ₹${paidAmount.toLong()}",
+                                createdBy = currentUser.value?.name.orEmpty()
+                            ),
+                            currentUser.value,
+                            activeRole.value
+                        )
+                    }
                 }
                 showMessage(
                     if (updated.settled) "Due fully settled for ${entry.partyName}"
@@ -1274,7 +1293,11 @@ class MobiCartViewModel @Inject constructor(
         }
     }
 
-    fun askGeminiBuyback(modelSummary: String) {
+    fun askGeminiBuyback(
+        modelSummary: String,
+        estimatedOffer: Double = 0.0,
+        typicalRetail: Double = 0.0
+    ) {
         viewModelScope.launch {
             _isAiLoading.value = true
             _aiResponse.value = null
@@ -1282,8 +1305,32 @@ class MobiCartViewModel @Inject constructor(
                 "Give a concise 3-bullet buyback offer range (Conservative, Fair Offer, Max Ceiling) and resale margin tip for: $modelSummary"
             val res = GeminiModelManager.generateText(appContext, prompt)
             _isAiLoading.value = false
-            _aiResponse.value = res.getOrElse { "AI Error: ${it.message}" }
+            _aiResponse.value = res.getOrElse { err ->
+                buildLocalBuybackEstimate(modelSummary, estimatedOffer, typicalRetail, err.message)
+            }
         }
+    }
+
+    fun buildLocalBuybackEstimate(
+        modelSummary: String,
+        estimatedOffer: Double,
+        typicalRetail: Double,
+        reason: String?
+    ): String {
+        val fair = estimatedOffer.coerceAtLeast(1000.0)
+        val conservative = (fair * 0.90).coerceAtLeast(1000.0)
+        val ceiling = (fair * 1.06).coerceAtLeast(fair + 500.0)
+        val floor = if (typicalRetail > 0.0) maxOf(fair * 1.12, typicalRetail * 0.92) else (fair * 1.15)
+        return buildString {
+            appendLine("Smart Local Valuation ($modelSummary):")
+            appendLine("• Conservative Offer: ${Formatters.currency(conservative)}")
+            appendLine("• Fair Buyback Offer: ${Formatters.currency(fair)}")
+            appendLine("• Max Ceiling Offer: ${Formatters.currency(ceiling)}")
+            appendLine("• Resale Tip: Target floor ≥ ${Formatters.currency(floor)} to protect ~12–15% margin after minor servicing.")
+            if (!reason.isNullOrBlank()) {
+                append("\n(Live Gemini note: $reason)")
+            }
+        }.trim()
     }
 
     fun askGeminiAnalytics(question: String) {
@@ -1291,7 +1338,8 @@ class MobiCartViewModel @Inject constructor(
             _isAiLoading.value = true
             _aiResponse.value = null
             val m = dashboardMetrics.value
-            val contextData = "BranchScope=${branchName(selectedBranchId.value)}, " +
+            val branch = branchName(selectedBranchId.value)
+            val contextData = "BranchScope=$branch, " +
                 "StockCount=${m.currentStockCount}, ReadyToSell=${m.readyToSellCount}, InRepair=${m.inRepairCount}, " +
                 "StockValuation=₹${m.stockValuation.toLong()}, TodaySales=₹${m.todaySales.toLong()}, " +
                 "TodayProfit=₹${m.todayProfit.toLong()}, MonthlySales=₹${m.monthlySales.toLong()}, " +
@@ -1300,7 +1348,17 @@ class MobiCartViewModel @Inject constructor(
             val prompt = "You are MobiCart Retail AI Analyst. Store snapshot: $contextData\nUser query: $question\nAnswer concisely with actionable bullets in INR (₹)."
             val res = GeminiModelManager.generateText(appContext, prompt)
             _isAiLoading.value = false
-            _aiResponse.value = res.getOrElse { "AI Error: ${it.message}" }
+            _aiResponse.value = res.getOrElse { err ->
+                buildString {
+                    appendLine("Store Snapshot Brief ($branch):")
+                    appendLine("• Active Stock: ${m.currentStockCount} units (${m.readyToSellCount} Ready, ${m.inRepairCount} Repair) • Value ${Formatters.currency(m.stockValuation)}")
+                    appendLine("• Sales & Profit: Today ${Formatters.currency(m.todaySales)} (Profit ${Formatters.currency(m.todayProfit)}) | Month ${Formatters.currency(m.monthlySales)} (Profit ${Formatters.currency(m.monthlyProfit)})")
+                    appendLine("• Dues: Receivables ${Formatters.currency(m.receivableDues)} | Payables ${Formatters.currency(m.payableDues)}")
+                    if (!err.message.isNullOrBlank()) {
+                        append("\n(Live Gemini note: ${err.message})")
+                    }
+                }.trim()
+            }
         }
     }
 

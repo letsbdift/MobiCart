@@ -6,8 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.mobicart.data.model.FollowUpReminder
 import com.mobicart.data.model.ReminderCategory
 import com.mobicart.ui.theme.MobiColors
@@ -183,14 +187,15 @@ fun ReusableDateField(
     var showPicker by remember { mutableStateOf(false) }
 
     if (showPicker) {
-        val pickerState = rememberDatePickerState(initialSelectedDateMillis = millis)
+        val safeMillis = millis.takeIf { it > 86_400_000L } ?: System.currentTimeMillis()
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = safeMillis)
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
             confirmButton = {
                 TextButton(onClick = {
                     pickerState.selectedDateMillis?.let { chosenDay ->
                         // Preserve time-of-day from previous millis
-                        val prev = Calendar.getInstance().apply { timeInMillis = millis }
+                        val prev = Calendar.getInstance().apply { timeInMillis = safeMillis }
                         val next = Calendar.getInstance().apply {
                             timeInMillis = chosenDay
                             set(Calendar.HOUR_OF_DAY, prev.get(Calendar.HOUR_OF_DAY))
@@ -235,7 +240,10 @@ fun ReusableDateTimeField(
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
-    var tempDateMillis by remember(millis) { mutableStateOf(millis ?: (System.currentTimeMillis() + 86_400_000L)) }
+    var useKeyboardTimeInput by remember { mutableStateOf(false) }
+    var tempDateMillis by remember(millis) {
+        mutableStateOf(millis?.takeIf { it > 86_400_000L } ?: (System.currentTimeMillis() + 86_400_000L))
+    }
 
     if (showDatePicker) {
         val pickerState = rememberDatePickerState(initialSelectedDateMillis = tempDateMillis)
@@ -243,7 +251,17 @@ fun ReusableDateTimeField(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
                 TextButton(onClick = {
-                    pickerState.selectedDateMillis?.let { tempDateMillis = it }
+                    pickerState.selectedDateMillis?.let { selectedDay ->
+                        val prev = Calendar.getInstance().apply { timeInMillis = tempDateMillis }
+                        val next = Calendar.getInstance().apply {
+                            timeInMillis = selectedDay
+                            set(Calendar.HOUR_OF_DAY, prev.get(Calendar.HOUR_OF_DAY))
+                            set(Calendar.MINUTE, prev.get(Calendar.MINUTE))
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        tempDateMillis = next.timeInMillis
+                    }
                     showDatePicker = false
                     showTimePicker = true
                 }) { Text("Next: Time") }
@@ -255,29 +273,72 @@ fun ReusableDateTimeField(
     }
 
     if (showTimePicker) {
-        val cal = Calendar.getInstance().apply { timeInMillis = tempDateMillis }
+        val initCal = remember(tempDateMillis) {
+            Calendar.getInstance().apply { timeInMillis = tempDateMillis }
+        }
         val timeState = rememberTimePickerState(
-            initialHour = cal.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23),
-            initialMinute = cal.get(Calendar.MINUTE).coerceIn(0, 59)
+            initialHour = initCal.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23),
+            initialMinute = initCal.get(Calendar.MINUTE).coerceIn(0, 59)
         )
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showTimePicker = false },
-            title = { Text("Select Reminder Time", fontWeight = FontWeight.Bold) },
-            text = { TimePicker(state = timeState) },
-            confirmButton = {
-                Button(onClick = {
-                    val out = Calendar.getInstance().apply {
-                        timeInMillis = tempDateMillis
-                        set(Calendar.HOUR_OF_DAY, timeState.hour)
-                        set(Calendar.MINUTE, timeState.minute)
-                        set(Calendar.SECOND, 0)
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(min = 300.dp, max = 420.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Select Reminder Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { useKeyboardTimeInput = !useKeyboardTimeInput }) {
+                            Icon(
+                                imageVector = if (useKeyboardTimeInput) Icons.Default.AccessTime else Icons.Default.Keyboard,
+                                contentDescription = "Switch Time Input Mode"
+                            )
+                        }
                     }
-                    onDateTimeSelected(out.timeInMillis)
-                    showTimePicker = false
-                }) { Text("Confirm") }
-            },
-            dismissButton = { TextButton(onClick = { showTimePicker = false }) { Text("Cancel") } }
-        )
+                    if (useKeyboardTimeInput) {
+                        TimeInput(state = timeState)
+                    } else {
+                        TimePicker(state = timeState)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = {
+                            val out = Calendar.getInstance().apply {
+                                timeInMillis = tempDateMillis
+                                set(Calendar.HOUR_OF_DAY, timeState.hour.coerceIn(0, 23))
+                                set(Calendar.MINUTE, timeState.minute.coerceIn(0, 59))
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }
+                            onDateTimeSelected(out.timeInMillis)
+                            showTimePicker = false
+                        }) { Text("Confirm") }
+                    }
+                }
+            }
+        }
     }
 
     OutlinedTextField(

@@ -9,12 +9,17 @@ import com.mobicart.MobiCartApp
 import com.mobicart.data.local.DemoDatabaseHelper
 import com.mobicart.util.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -49,42 +54,52 @@ open class GenericRepository @Inject constructor(
 
     private val demoFlows = ConcurrentHashMap<String, MutableStateFlow<List<Any>>>()
     private val demoClasses = ConcurrentHashMap<String, Class<*>>()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val demoSeedLock = Any()
 
     @Suppress("UNCHECKED_CAST")
     private fun <T : Any> getOrCreateDemoFlow(collectionPath: String, clazz: Class<T>): Flow<List<T>> {
-        val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
-        if (!db.isSeeded()) {
-            db.seedDemoData()
-        }
         demoClasses[collectionPath] = clazz
-        val stateFlow = demoFlows.getOrPut(collectionPath) {
+        val existing = demoFlows[collectionPath]
+        if (existing != null) return existing.asStateFlow() as Flow<List<T>>
+
+        val stateFlow = demoFlows.getOrPut(collectionPath) { MutableStateFlow(emptyList()) }
+        ioScope.launch {
+            val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
+            synchronized(demoSeedLock) {
+                if (!db.isSeeded()) {
+                    db.seedDemoData()
+                }
+            }
             val items = db.getAll(collectionPath, clazz)
-            MutableStateFlow(items as List<Any>)
+            stateFlow.value = items as List<Any>
         }
         return stateFlow.asStateFlow() as Flow<List<T>>
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun refreshDemoFlow(collectionPath: String) {
-        val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
-        val clazz = demoClasses[collectionPath] ?: return
-        val flow = demoFlows[collectionPath] ?: return
-        val items = db.getAll(collectionPath, clazz as Class<Any>)
-        flow.value = items
+    private suspend fun refreshDemoFlow(collectionPath: String) {
+        withContext(Dispatchers.IO) {
+            val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
+            val clazz = demoClasses[collectionPath] ?: return@withContext
+            val flow = demoFlows[collectionPath] ?: return@withContext
+            val items = db.getAll(collectionPath, clazz as Class<Any>)
+            flow.value = items
+        }
     }
 
     fun clearLastError() {
         _lastRepositoryError.value = null
     }
 
-    open suspend fun clearLocalCache(): Result<Unit> {
+    open suspend fun clearLocalCache(): Result<Unit> = withContext(Dispatchers.IO) {
         if (BuildConfig.IS_DEMO) {
             val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
             db.resetDatabase()
             demoClasses.keys.forEach { refreshDemoFlow(it) }
-            return Result.success(Unit)
+            return@withContext Result.success(Unit)
         }
-        return try {
+        return@withContext try {
             context?.cacheDir?.deleteRecursively()
             Result.success(Unit)
         } catch (e: Exception) {
@@ -133,10 +148,12 @@ open class GenericRepository @Inject constructor(
                         if (_lastRepositoryError.value?.collection == collectionPath) {
                             _lastRepositoryError.value = null
                         }
-                        val items = snapshot.documents.mapNotNull { doc ->
-                            deserializeDocument(doc, clazz)
+                        launch(Dispatchers.IO) {
+                            val items = snapshot.documents.mapNotNull { doc ->
+                                deserializeDocument(doc, clazz)
+                            }
+                            trySend(items)
                         }
-                        trySend(items)
                     }
                 }
             awaitClose { listenerRegistration.remove() }
@@ -244,95 +261,100 @@ open class GenericRepository @Inject constructor(
         }
     }
 
-    open suspend fun <T : Any> setDocument(collectionPath: String, id: String, item: T): Result<Unit> {
-        if (BuildConfig.IS_DEMO) {
-            val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
-            db.put(collectionPath, id, item)
-            refreshDemoFlow(collectionPath)
-            return Result.success(Unit)
-        }
-        return try {
-            firestore.collection(collectionPath).document(id).set(item).await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
-            _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
-            Result.failure(e)
-        }
-    }
-
-    open suspend fun <T : Any> addDocument(collectionPath: String, item: T): Result<String> {
-        if (BuildConfig.IS_DEMO) {
-            val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
-            val newId = UUID.randomUUID().toString().take(12)
-            try {
-                val setter = item.javaClass.methods.firstOrNull { it.name.equals("setId", ignoreCase = true) }
-                if (setter != null) setter.invoke(item, newId)
-                else {
-                    val f = item.javaClass.getDeclaredField("id")
-                    f.isAccessible = true
-                    f.set(item, newId)
-                }
-            } catch (_: Exception) {
+    open suspend fun <T : Any> setDocument(collectionPath: String, id: String, item: T): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (BuildConfig.IS_DEMO) {
+                val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
+                db.put(collectionPath, id, item)
+                refreshDemoFlow(collectionPath)
+                return@withContext Result.success(Unit)
             }
-            db.put(collectionPath, newId, item)
-            refreshDemoFlow(collectionPath)
-            return Result.success(newId)
+            return@withContext try {
+                firestore.collection(collectionPath).document(id).set(item).await()
+                Result.success(Unit)
+            } catch (e: Exception) {
+                val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
+                _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
+                Result.failure(e)
+            }
         }
-        return try {
-            val docRef = firestore.collection(collectionPath).add(item).await()
-            Result.success(docRef.id)
-        } catch (e: Exception) {
-            val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
-            _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
-            Result.failure(e)
-        }
-    }
 
-    open suspend fun updateDocument(collectionPath: String, id: String, item: Any): Result<Unit> {
-        if (BuildConfig.IS_DEMO) {
-            val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
-            db.put(collectionPath, id, item)
-            refreshDemoFlow(collectionPath)
-            return Result.success(Unit)
+    open suspend fun <T : Any> addDocument(collectionPath: String, item: T): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (BuildConfig.IS_DEMO) {
+                val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
+                val newId = UUID.randomUUID().toString().take(12)
+                try {
+                    val setter = item.javaClass.methods.firstOrNull { it.name.equals("setId", ignoreCase = true) }
+                    if (setter != null) setter.invoke(item, newId)
+                    else {
+                        val f = item.javaClass.getDeclaredField("id")
+                        f.isAccessible = true
+                        f.set(item, newId)
+                    }
+                } catch (_: Exception) {
+                }
+                db.put(collectionPath, newId, item)
+                refreshDemoFlow(collectionPath)
+                return@withContext Result.success(newId)
+            }
+            return@withContext try {
+                val docRef = firestore.collection(collectionPath).add(item).await()
+                Result.success(docRef.id)
+            } catch (e: Exception) {
+                val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
+                _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
+                Result.failure(e)
+            }
         }
-        return try {
-            firestore.collection(collectionPath).document(id).set(item).await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
-            _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
-            Result.failure(e)
-        }
-    }
 
-    open suspend fun deleteDocument(collectionPath: String, id: String): Result<Unit> {
-        if (BuildConfig.IS_DEMO) {
-            val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
-            db.delete(collectionPath, id)
-            refreshDemoFlow(collectionPath)
-            return Result.success(Unit)
+    open suspend fun updateDocument(collectionPath: String, id: String, item: Any): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (BuildConfig.IS_DEMO) {
+                val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
+                db.put(collectionPath, id, item)
+                refreshDemoFlow(collectionPath)
+                return@withContext Result.success(Unit)
+            }
+            return@withContext try {
+                firestore.collection(collectionPath).document(id).set(item).await()
+                Result.success(Unit)
+            } catch (e: Exception) {
+                val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
+                _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
+                Result.failure(e)
+            }
         }
-        return try {
-            firestore.collection(collectionPath).document(id).delete().await()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
-            _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
-            Result.failure(e)
-        }
-    }
 
-    open suspend fun <T : Any> getDocument(collectionPath: String, id: String, clazz: Class<T>): Result<T?> {
-        if (BuildConfig.IS_DEMO) {
-            val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
-            return Result.success(db.get(collectionPath, id, clazz))
+    open suspend fun deleteDocument(collectionPath: String, id: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (BuildConfig.IS_DEMO) {
+                val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
+                db.delete(collectionPath, id)
+                refreshDemoFlow(collectionPath)
+                return@withContext Result.success(Unit)
+            }
+            return@withContext try {
+                firestore.collection(collectionPath).document(id).delete().await()
+                Result.success(Unit)
+            } catch (e: Exception) {
+                val (code, diagnostic) = AppLogger.classifyFirestoreError(e)
+                _lastRepositoryError.value = RepositoryError(collectionPath, code, diagnostic, e.message ?: "")
+                Result.failure(e)
+            }
         }
-        return try {
-            val doc = firestore.collection(collectionPath).document(id).get().await()
-            if (doc.exists()) Result.success(deserializeDocument(doc, clazz)) else Result.success(null)
-        } catch (e: Exception) {
-            Result.failure(e)
+
+    open suspend fun <T : Any> getDocument(collectionPath: String, id: String, clazz: Class<T>): Result<T?> =
+        withContext(Dispatchers.IO) {
+            if (BuildConfig.IS_DEMO) {
+                val db = demoDb ?: DemoDatabaseHelper.getInstance(context ?: MobiCartApp.instance)
+                return@withContext Result.success(db.get(collectionPath, id, clazz))
+            }
+            return@withContext try {
+                val doc = firestore.collection(collectionPath).document(id).get().await()
+                if (doc.exists()) Result.success(deserializeDocument(doc, clazz)) else Result.success(null)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
-    }
 }
