@@ -402,19 +402,23 @@ fun BuyPhoneScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { launchDirectCamera("device") },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Camera")
+                        Text("Camera", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = { deviceGalleryPicker.launch("image/*") },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Gallery")
+                        Text("Gallery", fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -848,11 +852,11 @@ fun BuyPhoneScreen(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .heightIn(min = 52.dp)
         ) {
             Icon(Icons.Default.CheckCircle, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Save Purchase & Generate Shapath Patra")
+            Text("Save Purchase", fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(16.dp))
     }

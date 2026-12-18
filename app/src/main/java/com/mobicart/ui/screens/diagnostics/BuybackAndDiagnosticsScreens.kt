@@ -245,22 +245,26 @@ fun BuybackCalculatorScreen(
                                 "Condition=[ScreenOK=$screenOk, BodyOK=$bodyOk, CameraOK=$cameraOk, BatteryOK=$batteryOk]"
                             vm.askGeminiBuyback(modelSummary = summary)
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isAiLoading) "Estimating..." else "Get AI Valuation")
+                        Text(if (isAiLoading) "Estimating..." else "AI Valuation", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = {
                             vm.setBuybackHandoff(selectedSpec, null, null, null)
                             onProceedToBuyPhone()
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Default.AddShoppingCart, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.AddShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Proceed to Buy")
+                        Text("Buy Phone", fontWeight = FontWeight.Bold)
                     }
                 }
             }

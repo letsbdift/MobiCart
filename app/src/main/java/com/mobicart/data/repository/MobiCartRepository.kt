@@ -735,9 +735,11 @@ class MobiCartRepository @Inject constructor(
         return genericRepo.updateDocument(Collections.DEVICES, device.id, device)
     }
 
-    suspend fun updatePurchaseRecord(
+    suspend fun completeRepairAndMoveToStock(
         device: PhoneDevice,
-        linkedPurchaseTxn: Transaction? = null,
+        addedRepairCost: Double,
+        markReadyForSale: Boolean = true,
+        repairNotes: String = "",
         actor: StaffUser? = null,
         actorRole: RoleDefinition? = null
     ): Result<Unit> {
@@ -748,6 +750,64 @@ class MobiCartRepository @Inject constructor(
                 return Result.failure(invAuth.exceptionOrNull() ?: SecurityException("Edit permission required."))
             }
         }
+        if (addedRepairCost.isNaN() || addedRepairCost.isInfinite() || addedRepairCost < 0.0) {
+            return Result.failure(IllegalArgumentException("Repair cost must be 0 or greater."))
+        }
+        val newRepairCost = (device.repairCost + addedRepairCost).coerceAtLeast(0.0)
+        val mergedNotes = if (repairNotes.isBlank()) device.notes else listOf(device.notes, "Repair: ${repairNotes.trim()}")
+            .filter { it.isNotBlank() }.joinToString(" • ")
+        val updated = device.copy(
+            status = DeviceStatus.IN_STOCK,
+            readyToSell = markReadyForSale,
+            diagnosticPassed = if (markReadyForSale) true else device.diagnosticPassed,
+            repairCost = newRepairCost,
+            notes = mergedNotes
+        )
+        genericRepo.updateDocument(Collections.DEVICES, updated.id, updated)
+            .onFailure { return Result.failure(it) }
+
+        if (addedRepairCost > 0.0) {
+            val repNo = "REP-${updated.branchId.takeLast(4).uppercase()}-${(1000..9999).random()}"
+            genericRepo.addDocument(
+                Collections.TRANSACTIONS,
+                Transaction(
+                    branchId = updated.branchId,
+                    type = TransactionType.REPAIR,
+                    invoiceNumber = repNo,
+                    deviceId = updated.id,
+                    imei = updated.imei,
+                    itemTitle = "${updated.displayTitle()} (Repair)",
+                    partyName = repairNotes.ifBlank { "Refurb / Parts" },
+                    amount = addedRepairCost,
+                    costBasis = addedRepairCost,
+                    paidAmount = addedRepairCost,
+                    paymentMode = PaymentMode.CASH,
+                    paymentStatus = PaymentStatus.PAID,
+                    timestamp = System.currentTimeMillis(),
+                    notes = repairNotes.ifBlank { "Completed repair -> ${if (markReadyForSale) "Ready to Sell" else "In Stock"}" }
+                )
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun updatePurchaseRecord(
+        device: PhoneDevice,
+        linkedPurchaseTxn: Transaction? = null,
+        addedRepairDelta: Double = 0.0,
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Unit> {
+        if (actor != null) {
+            val invAuth = authorizeModule(actor, actorRole, AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.EDIT, device.branchId)
+            val buyAuth = authorizeModule(actor, actorRole, AppModuleKey.BUY_PHONE, PermissionAction.EDIT, device.branchId)
+            if (invAuth.isFailure && buyAuth.isFailure) {
+                return Result.failure(invAuth.exceptionOrNull() ?: SecurityException("Edit permission required."))
+            }
+        }
+        if (device.repairCost < 0.0 || device.buyPrice < 0.0) {
+            return Result.failure(IllegalArgumentException("Prices and repair cost cannot be negative."))
+        }
         val sanitizedDevice = device.copy(
             devicePhotoUrls = device.devicePhotoUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
             kycImageUrls = device.kycImageUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
@@ -755,6 +815,29 @@ class MobiCartRepository @Inject constructor(
         )
         genericRepo.updateDocument(Collections.DEVICES, sanitizedDevice.id, sanitizedDevice)
             .onFailure { return Result.failure(it) }
+
+        if (addedRepairDelta > 0.0) {
+            val repNo = "REP-${sanitizedDevice.branchId.takeLast(4).uppercase()}-${(1000..9999).random()}"
+            genericRepo.addDocument(
+                Collections.TRANSACTIONS,
+                Transaction(
+                    branchId = sanitizedDevice.branchId,
+                    type = TransactionType.REPAIR,
+                    invoiceNumber = repNo,
+                    deviceId = sanitizedDevice.id,
+                    imei = sanitizedDevice.imei,
+                    itemTitle = "${sanitizedDevice.displayTitle()} (Repair)",
+                    partyName = "Repair / Parts",
+                    amount = addedRepairDelta,
+                    costBasis = addedRepairDelta,
+                    paidAmount = addedRepairDelta,
+                    paymentMode = PaymentMode.CASH,
+                    paymentStatus = PaymentStatus.PAID,
+                    timestamp = System.currentTimeMillis(),
+                    notes = "Repair cost logged on status update"
+                )
+            )
+        }
 
         if (linkedPurchaseTxn != null && linkedPurchaseTxn.id.isNotBlank() && device.status != DeviceStatus.SOLD) {
             val dueAmt = (device.buyPrice - device.paidAmount).coerceAtLeast(0.0)

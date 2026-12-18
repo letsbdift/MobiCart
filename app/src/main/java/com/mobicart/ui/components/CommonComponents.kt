@@ -273,21 +273,21 @@ fun KpiCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, style = MaterialTheme.typography.labelMedium, color = MobiColors.TextMuted)
+                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MobiColors.TextPrimary)
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .background(accent.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
+                        .size(30.dp)
+                        .background(accent.copy(alpha = 0.16f), RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = accent)
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MobiColors.TextMuted)
             }
         }
     }

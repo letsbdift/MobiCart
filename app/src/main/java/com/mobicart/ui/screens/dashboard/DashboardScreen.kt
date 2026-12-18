@@ -58,7 +58,6 @@ fun DashboardScreen(
     val activeRole by vm.activeRole.collectAsState()
     val shopConfig by vm.shopConfig.collectAsState()
     val metrics by vm.dashboardMetrics.collectAsState()
-    val devices by vm.devices.collectAsState()
     val pendingUsers by vm.pendingUsers.collectAsState()
     val activeReminders by vm.activeReminders.collectAsState()
 
@@ -248,10 +247,8 @@ fun DashboardScreen(
                 ) {
                     OverviewPipelineCard(
                         title = "Total Sales",
-                        subtitle = "Completed Revenue",
-                        value = if (canViewSelling && (canViewAnalytics || !isSeller)) Formatters.currency(salesVal)
-                        else if (canViewSelling) Formatters.currency(salesVal)
-                        else "$soldCount Sold",
+                        subtitle = "Revenue",
+                        value = if (canViewSelling) Formatters.currency(salesVal) else "$soldCount Sold",
                         foot = "$soldCount unit(s)",
                         icon = Icons.Default.ShoppingBag,
                         accent = Color(0xFF134E35),
@@ -278,10 +275,10 @@ fun DashboardScreen(
                 ) {
                     OverviewPipelineCard(
                         title = "Pipeline Value",
-                        subtitle = "Stock Under Repair",
+                        subtitle = "Under Repair",
                         value = if (canViewPurchase && !isSeller) Formatters.currency(metrics.pipelineRepairValue)
                         else "${metrics.pipelineRepairCount} Units",
-                        foot = "${metrics.pipelineRepairCount} unit(s) in repair",
+                        foot = "${metrics.pipelineRepairCount} in repair",
                         icon = Icons.Default.Build,
                         accent = Color(0xFFD97706),
                         containerColor = Color(0xFFFFFBEB),
@@ -292,7 +289,7 @@ fun DashboardScreen(
                         title = "Cash Receivable",
                         subtitle = "Pending Dues",
                         value = if (canViewDues) Formatters.currency(metrics.receivableDues) else "Restricted",
-                        foot = "Customer & dealer dues",
+                        foot = "Open dues",
                         icon = Icons.Default.CallReceived,
                         accent = if (metrics.receivableDues > 0.0) Color(0xFFE11D48) else Color(0xFF059669),
                         containerColor = if (metrics.receivableDues > 0.0) Color(0xFFFFF1F2) else Color(0xFFF8FAFC),
@@ -347,7 +344,7 @@ fun DashboardScreen(
                             if (canBuy) {
                                 TradeMatrixTile(
                                     title = "Buy",
-                                    subtitle = "Customer walk-in • KYC",
+                                    subtitle = "Customer KYC",
                                     icon = Icons.Default.PersonAdd,
                                     containerColor = BuyCustomerBg,
                                     iconBg = Color(0xFF10B981),
@@ -357,8 +354,8 @@ fun DashboardScreen(
                             }
                             if (canDealerBuy || !isSeller) {
                                 TradeMatrixTile(
-                                    title = "Buy from Dealer",
-                                    subtitle = "B2B wholesale • Bulk",
+                                    title = "Dealer Buy",
+                                    subtitle = "Bulk B2B",
                                     icon = Icons.Default.LocalShipping,
                                     containerColor = BuyDealerBg,
                                     iconBg = Color(0xFF0D9488),
@@ -390,8 +387,8 @@ fun DashboardScreen(
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             TradeMatrixTile(
-                                title = "Sell to Customer",
-                                subtitle = "Retail checkout",
+                                title = "Sell",
+                                subtitle = "Retail POS",
                                 icon = Icons.Default.ShoppingBag,
                                 containerColor = SellCustomerBg,
                                 iconBg = Color(0xFF4F46E5),
@@ -399,8 +396,8 @@ fun DashboardScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             TradeMatrixTile(
-                                title = "Sell to Dealer",
-                                subtitle = "B2B lot • Liquidation",
+                                title = "Dealer Lot",
+                                subtitle = "B2B Lot",
                                 icon = Icons.Default.Inventory,
                                 containerColor = SellDealerBg,
                                 iconBg = Color(0xFF0F172A),
@@ -474,70 +471,7 @@ fun DashboardScreen(
                 }
             }
 
-            // Recent Trade Activity
-            Text("Recent", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF334155))
-            val recentDevices = remember(devices) {
-                devices.sortedByDescending { maxOf(it.purchasedAt, it.soldAt) }.take(4)
-            }
-            if (recentDevices.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White,
-                    shadowElevation = 1.dp
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("No phones yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Tap \"Buy\" to add your first purchase.", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    recentDevices.forEach { dev ->
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onNavigate(if (dev.status == "Sold") Routes.SOLD else if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White,
-                            shadowElevation = 1.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(dev.displayTitle(), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        "IMEI: ${dev.imei} • ${Formatters.date(dev.purchasedAt)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MobiColors.TextMuted
-                                    )
-                                    if (dev.inventoryTags.isNotEmpty()) {
-                                        Text(
-                                            dev.inventoryTags.joinToString(" • "),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MobiColors.IndigoPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    StatusBadge(dev.status)
-                                    GradeBadge(dev.grade)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -555,35 +489,37 @@ private fun TradeMatrixTile(
 ) {
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 104.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (enabled) containerColor else Color(0xFFF1F5F9)
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .background(if (enabled) iconBg else Color(0xFFCBD5E1), RoundedCornerShape(10.dp)),
+                    .size(42.dp)
+                    .background(if (enabled) iconBg else Color(0xFFCBD5E1), RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
             }
             Text(
                 title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (enabled) Color(0xFF0F172A) else Color(0xFF94A3B8),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (enabled) MobiColors.TextPrimary else Color(0xFF94A3B8),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF64748B),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MobiColors.TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

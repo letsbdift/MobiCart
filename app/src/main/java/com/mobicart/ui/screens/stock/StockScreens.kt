@@ -52,7 +52,8 @@ fun ReadyStockScreen(
     var previewPdfUri by remember { mutableStateOf<Uri?>(null) }
     var detailDevice by remember { mutableStateOf<PhoneDevice?>(null) }
 
-    detailDevice?.let { dev ->
+    val liveDetailDevice = detailDevice?.let { sel -> devices.firstOrNull { it.id == sel.id } ?: sel }
+    liveDetailDevice?.let { dev ->
         PurchaseAndDeviceDetailDialog(
             device = dev,
             vm = vm,
@@ -237,17 +238,23 @@ fun ReadyStockScreen(
                                     Text("Unit Cost (incl. repair): ${Formatters.currency(dev.totalCost())}", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { detailDevice = dev }) {
-                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Details")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { detailDevice = dev },
+                                    modifier = Modifier.heightIn(min = 44.dp)
+                                ) {
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Details", fontWeight = FontWeight.Bold)
                                 }
                                 if (dev.status == DeviceStatus.IN_STOCK || dev.status == DeviceStatus.RESERVED) {
-                                    Button(onClick = { onSellDevice(dev) }) {
-                                        Icon(Icons.Default.PointOfSale, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Sell")
+                                    Button(
+                                        onClick = { onSellDevice(dev) },
+                                        modifier = Modifier.heightIn(min = 44.dp)
+                                    ) {
+                                        Icon(Icons.Default.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Sell", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -276,6 +283,7 @@ fun OverallStockScreen(
     var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
     var showMovements by remember { mutableStateOf(false) }
     var activeDevice by remember { mutableStateOf<PhoneDevice?>(null) }
+    var repairDevice by remember { mutableStateOf<PhoneDevice?>(null) }
     var transferDevice by remember { mutableStateOf<PhoneDevice?>(null) }
 
     val filtered = remember(devices, search, statusFilter, gradeFilter, dateFilter) {
@@ -295,13 +303,26 @@ fun OverallStockScreen(
         stockTransfers.filter { dateFilter.matches(it.timestamp) }
     }
 
-    activeDevice?.let { dev ->
+    val liveActiveDevice = activeDevice?.let { sel -> devices.firstOrNull { it.id == sel.id } ?: sel }
+    liveActiveDevice?.let { dev ->
         PurchaseAndDeviceDetailDialog(
             device = dev,
             vm = vm,
             onRequestPin = onRequestPin,
             onRequestTransfer = { d -> transferDevice = d },
             onDismiss = { activeDevice = null }
+        )
+    }
+    repairDevice?.let { dev ->
+        CompleteRepairDialog(
+            device = dev,
+            showFinancials = !isSeller,
+            onConfirm = { addedCost, readyForSale, repNotes ->
+                vm.completeDeviceRepair(dev, addedCost, readyForSale, repNotes) {
+                    repairDevice = null
+                }
+            },
+            onDismiss = { repairDevice = null }
         )
     }
 
@@ -434,10 +455,22 @@ fun OverallStockScreen(
                                 }
                                 Text(
                                     "Sell: ${Formatters.currency(dev.targetSellPrice)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
                                     color = MobiColors.IndigoPrimary
                                 )
+                            }
+                            if (dev.status == DeviceStatus.IN_REPAIR && !isSeller) {
+                                FilledTonalButton(
+                                    onClick = { repairDevice = dev },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp)
+                                ) {
+                                    Icon(Icons.Default.BuildCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Complete Repair → In Stock", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }

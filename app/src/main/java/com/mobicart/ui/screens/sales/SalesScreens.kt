@@ -1127,13 +1127,27 @@ fun SalesHistoryScreen(
     var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
     var inspectDevice by remember { mutableStateOf<PhoneDevice?>(null) }
+    var repairTargetDevice by remember { mutableStateOf<PhoneDevice?>(null) }
 
-    inspectDevice?.let { dev ->
+    val liveInspectDevice = inspectDevice?.let { sel -> devices.firstOrNull { it.id == sel.id } ?: sel }
+    liveInspectDevice?.let { dev ->
         PurchaseAndDeviceDetailDialog(
             device = dev,
             vm = vm,
             onRequestPin = onRequestPin,
             onDismiss = { inspectDevice = null }
+        )
+    }
+    repairTargetDevice?.let { dev ->
+        CompleteRepairDialog(
+            device = dev,
+            showFinancials = !isSeller,
+            onConfirm = { addedCost, readyForSale, repNotes ->
+                vm.completeDeviceRepair(dev, addedCost, readyForSale, repNotes) {
+                    repairTargetDevice = null
+                }
+            },
+            onDismiss = { repairTargetDevice = null }
         )
     }
 
@@ -1189,7 +1203,7 @@ fun SalesHistoryScreen(
             Spacer(Modifier.height(8.dp))
             DateFilterBar(state = dateFilter, onStateChange = { dateFilter = it })
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(listOf("All", TransactionType.PHONE_SALE, TransactionType.CUSTOMER_BUY, TransactionType.DEALER_BUY)) { tp ->
+                items(listOf("All", TransactionType.PHONE_SALE, TransactionType.CUSTOMER_BUY, TransactionType.DEALER_BUY, TransactionType.REPAIR)) { tp ->
                     FilterChip(selected = typeFilter == tp, onClick = { typeFilter = tp }, label = { Text(tp) })
                 }
             }
@@ -1213,12 +1227,24 @@ fun SalesHistoryScreen(
                         Text(txn.itemTitle, fontWeight = FontWeight.SemiBold)
                         Text("${txn.partyName} • IMEI: ${txn.imei.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
                         Text("Amount: ${Formatters.currency(txn.amount)} (${txn.paymentMode})", fontWeight = FontWeight.Bold)
-                        if (dev != null && (txn.type == TransactionType.CUSTOMER_BUY || txn.type == TransactionType.DEALER_BUY)) {
+                        if (dev != null && (txn.type == TransactionType.CUSTOMER_BUY || txn.type == TransactionType.DEALER_BUY || txn.type == TransactionType.REPAIR)) {
                             Text(
-                                "Tap to view full Purchase Details & ${(dev.devicePhotoUrls.orEmpty().size + dev.kycImageUrls.orEmpty().size)} photo(s)",
+                                "Tap for Details & ${(dev.devicePhotoUrls.orEmpty().size + dev.kycImageUrls.orEmpty().size)} photo(s)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MobiColors.TealAccent
                             )
+                            if (dev.status == DeviceStatus.IN_REPAIR && !isSeller) {
+                                FilledTonalButton(
+                                    onClick = { repairTargetDevice = dev },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp)
+                                ) {
+                                    Icon(Icons.Default.BuildCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Move to In Stock (+ Repair Cost)", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                         if (!isSeller && txn.type == TransactionType.PHONE_SALE) {
                             Row(verticalAlignment = Alignment.CenterVertically) {

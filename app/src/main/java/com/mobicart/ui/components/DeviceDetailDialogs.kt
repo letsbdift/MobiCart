@@ -420,18 +420,20 @@ fun PhotoGalleryStrip(
 fun DetailMetricLine(
     label: String,
     value: String,
-    valueColor: Color = Color.Unspecified
+    valueColor: Color = MobiColors.TextPrimary
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MobiColors.TextMuted)
         Text(
             value.ifBlank { "-" },
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
             color = valueColor
         )
     }
@@ -477,6 +479,8 @@ fun PurchaseAndDeviceDetailDialog(
     var editStorage by remember(device.id) { mutableStateOf(device.storage) }
     var editColor by remember(device.id) { mutableStateOf(device.color) }
     var editStatus by remember(device.id) { mutableStateOf(device.status) }
+    var editReadyToSell by remember(device.id) { mutableStateOf(device.readyToSell || device.diagnosticPassed) }
+    var showRepairDialog by remember(device.id) { mutableStateOf(false) }
     var editGrade by remember(device.id) { mutableStateOf(device.grade) }
     var editCustomerName by remember(device.id) { mutableStateOf(device.customerName) }
     var editCustomerPhone by remember(device.id) { mutableStateOf(device.customerPhone) }
@@ -576,6 +580,19 @@ fun PurchaseAndDeviceDetailDialog(
     }
     previewPdfUri?.let { uri ->
         PdfPreviewDialog(pdfUri = uri, title = "Shapath Patra - ${device.imei}", onDismiss = { previewPdfUri = null })
+    }
+    if (showRepairDialog) {
+        CompleteRepairDialog(
+            device = device,
+            showFinancials = !isSeller,
+            onConfirm = { addedCost, readyForSale, repNotes ->
+                vm.completeDeviceRepair(device, addedCost, readyForSale, repNotes) {
+                    showRepairDialog = false
+                    onDismiss()
+                }
+            },
+            onDismiss = { showRepairDialog = false }
+        )
     }
 
     Dialog(
@@ -757,6 +774,20 @@ fun PurchaseAndDeviceDetailDialog(
                             }
                         }
 
+                        if (device.status == DeviceStatus.IN_REPAIR && canEditPurchase) {
+                            Button(
+                                onClick = { showRepairDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = MobiColors.EmeraldSuccess),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.BuildCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Complete Repair → In Stock", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             if (device.sourceType == "Customer") {
                                 OutlinedButton(
@@ -814,8 +845,49 @@ fun PurchaseAndDeviceDetailDialog(
                             DropdownField("Storage", editStorage, TacCatalog.storageOptions, { editStorage = it }, Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DropdownField("Status", editStatus, DeviceStatus.ALL.filter { it != DeviceStatus.SOLD }, { editStatus = it }, Modifier.weight(1f))
+                            DropdownField(
+                                label = "Status",
+                                selected = editStatus,
+                                options = DeviceStatus.ALL.filter { it != DeviceStatus.SOLD },
+                                onSelected = { nextStatus ->
+                                    if (editStatus == DeviceStatus.IN_REPAIR && nextStatus == DeviceStatus.IN_STOCK) {
+                                        editReadyToSell = true
+                                    } else if (nextStatus == DeviceStatus.IN_REPAIR) {
+                                        editReadyToSell = false
+                                    }
+                                    editStatus = nextStatus
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
                             DropdownField("Grade", editGrade, DeviceGrade.ALL, { editGrade = it }, Modifier.weight(1f))
+                        }
+                        if (editStatus == DeviceStatus.IN_STOCK) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFECFDF5),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = editReadyToSell,
+                                        onCheckedChange = { editReadyToSell = it }
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Mark Ready for Sale", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            if (editReadyToSell) "Appears in In Stock & Ready to Sell"
+                                            else "In Stock (Not Ready yet)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MobiColors.TextMuted
+                                        )
+                                    }
+                                }
+                            }
                         }
                         ReusableDateField(
                             label = "Purchase Date",
@@ -944,45 +1016,141 @@ fun PurchaseAndDeviceDetailDialog(
                     TextButton(onClick = onDismiss) { Text("Close") }
                     if (isEditing && canEditPurchase) {
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = {
-                            val updatedBuy = if (!isSeller && canSeeBuyCost) (editBuyText.toDoubleOrNull() ?: device.buyPrice) else device.buyPrice
-                            val updatedPaid = if (!isSeller && canSeeBuyCost) (editPaidText.toDoubleOrNull() ?: device.paidAmount) else device.paidAmount
-                            val updated = device.copy(
-                                brand = editBrand,
-                                model = editModel.trim().ifBlank { device.model },
-                                ram = editRam,
-                                storage = editStorage,
-                                color = editColor,
-                                status = editStatus,
-                                grade = editGrade,
-                                customerName = editCustomerName.trim(),
-                                customerPhone = editCustomerPhone.trim(),
-                                customerAddress = editCustomerAddress.trim(),
-                                kycDocType = editKycType,
-                                kycDocNumber = editKycNum.trim(),
-                                kycComplete = editKycComplete,
-                                hasBox = editHasBox,
-                                hasCharger = editHasCharger,
-                                hasBill = editHasBill,
-                                purchasedAt = editPurchaseDate,
-                                paymentMode = if (!isSeller) editPaymentMode else device.paymentMode,
-                                paymentStatus = if (!isSeller) editPaymentStatus else device.paymentStatus,
-                                paidAmount = updatedPaid,
-                                buyPrice = updatedBuy,
-                                repairCost = if (!isSeller) (editRepairText.toDoubleOrNull() ?: device.repairCost) else device.repairCost,
-                                targetSellPrice = editSellText.toDoubleOrNull() ?: device.targetSellPrice,
-                                minSellingPrice = if (!isSeller) (editMinPriceText.toDoubleOrNull() ?: device.minSellingPrice) else device.minSellingPrice,
-                                devicePhotoUrls = editDevicePhotos,
-                                kycImageUrls = editKycPhotos,
-                                readyToSell = editStatus == DeviceStatus.IN_STOCK && (device.diagnosticPassed || device.readyToSell),
-                                notes = editNotes
-                            )
-                            vm.updatePurchaseRecord(updated, linkedPurchaseTxn)
-                            onDismiss()
-                        }) { Text("Save Changes") }
+                        Button(
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = {
+                                val parsedRepair = editRepairText.toDoubleOrNull()
+                                if (!isSeller && editRepairText.isNotBlank() && (parsedRepair == null || parsedRepair < 0.0)) {
+                                    vm.showMessage("Enter a valid non-negative repair cost.")
+                                    return@Button
+                                }
+                                val updatedBuy = if (!isSeller && canSeeBuyCost) (editBuyText.toDoubleOrNull() ?: device.buyPrice) else device.buyPrice
+                                val updatedPaid = if (!isSeller && canSeeBuyCost) (editPaidText.toDoubleOrNull() ?: device.paidAmount) else device.paidAmount
+                                val finalRepair = if (!isSeller) (parsedRepair ?: device.repairCost).coerceAtLeast(0.0) else device.repairCost
+                                val repairDelta = (finalRepair - device.repairCost).coerceAtLeast(0.0)
+                                val markReady = editStatus == DeviceStatus.IN_STOCK && editReadyToSell
+                                val updated = device.copy(
+                                    brand = editBrand,
+                                    model = editModel.trim().ifBlank { device.model },
+                                    ram = editRam,
+                                    storage = editStorage,
+                                    color = editColor,
+                                    status = editStatus,
+                                    grade = editGrade,
+                                    customerName = editCustomerName.trim(),
+                                    customerPhone = editCustomerPhone.trim(),
+                                    customerAddress = editCustomerAddress.trim(),
+                                    kycDocType = editKycType,
+                                    kycDocNumber = editKycNum.trim(),
+                                    kycComplete = editKycComplete,
+                                    hasBox = editHasBox,
+                                    hasCharger = editHasCharger,
+                                    hasBill = editHasBill,
+                                    purchasedAt = editPurchaseDate,
+                                    paymentMode = if (!isSeller) editPaymentMode else device.paymentMode,
+                                    paymentStatus = if (!isSeller) editPaymentStatus else device.paymentStatus,
+                                    paidAmount = updatedPaid,
+                                    buyPrice = updatedBuy,
+                                    repairCost = finalRepair,
+                                    targetSellPrice = editSellText.toDoubleOrNull() ?: device.targetSellPrice,
+                                    minSellingPrice = if (!isSeller) (editMinPriceText.toDoubleOrNull() ?: device.minSellingPrice) else device.minSellingPrice,
+                                    devicePhotoUrls = editDevicePhotos,
+                                    kycImageUrls = editKycPhotos,
+                                    readyToSell = markReady,
+                                    diagnosticPassed = if (markReady) true else device.diagnosticPassed,
+                                    notes = editNotes
+                                )
+                                vm.updatePurchaseRecord(updated, linkedPurchaseTxn, repairDelta)
+                                onDismiss()
+                            }
+                        ) { Text("Save Changes", fontWeight = FontWeight.Bold) }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+fun CompleteRepairDialog(
+    device: PhoneDevice,
+    showFinancials: Boolean,
+    onConfirm: (addedRepairCost: Double, markReadyForSale: Boolean, notes: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var addedCostText by remember(device.id) { mutableStateOf("0") }
+    var markReady by remember(device.id) { mutableStateOf(true) }
+    var notes by remember(device.id) { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val addedCost = addedCostText.toDoubleOrNull()
+    val isValid = addedCost != null && addedCost >= 0.0 && !addedCost.isNaN()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.BuildCircle, contentDescription = null, tint = MobiColors.EmeraldSuccess) },
+        title = { Text("Complete Repair → In Stock", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${device.displayTitle()} • IMEI ${device.imei}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                if (showFinancials) {
+                    OutlinedTextField(
+                        value = addedCostText,
+                        onValueChange = { raw ->
+                            addedCostText = raw.filter { c -> c.isDigit() || c == '.' }
+                            errorMsg = null
+                        },
+                        label = { Text("Repair Cost (₹) *") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        isError = !isValid || errorMsg != null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Prior Repair: ${Formatters.currency(device.repairCost)} • New Total Cost: ${Formatters.currency(device.totalCost() + (addedCost ?: 0.0))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MobiColors.IndigoPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = markReady, onCheckedChange = { markReady = it })
+                    Column {
+                        Text("Ready for Sale", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (markReady) "Visible in In Stock & Ready to Sell" else "Visible in In Stock (Not Ready)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MobiColors.TextMuted
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Repair Notes (Opt)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                errorMsg?.let { Text(it, color = MobiColors.RoseDanger, style = MaterialTheme.typography.labelSmall) }
+            }
+        },
+        confirmButton = {
+            Button(
+                modifier = Modifier.heightIn(min = 46.dp),
+                onClick = {
+                    val cost = if (showFinancials) addedCost else 0.0
+                    if (cost == null || cost < 0.0) {
+                        errorMsg = "Enter a valid non-negative repair cost (0 or higher)."
+                        return@Button
+                    }
+                    onConfirm(cost, markReady, notes.trim())
+                }
+            ) {
+                Text("Move to In Stock", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

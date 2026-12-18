@@ -1064,13 +1064,41 @@ class MobiCartViewModel @Inject constructor(
         }
     }
 
+    fun completeDeviceRepair(
+        device: PhoneDevice,
+        addedRepairCost: Double,
+        markReadyForSale: Boolean = true,
+        repairNotes: String = "",
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repo.completeRepairAndMoveToStock(
+                device = device,
+                addedRepairCost = addedRepairCost,
+                markReadyForSale = markReadyForSale,
+                repairNotes = repairNotes,
+                actor = currentUser.value,
+                actorRole = activeRole.value
+            ).onSuccess {
+                showMessage(
+                    if (markReadyForSale) "Moved to In Stock & Ready to Sell"
+                    else "Moved to In Stock"
+                )
+                onDone()
+            }.onFailure {
+                showMessage("Repair update failed: ${it.message}")
+            }
+        }
+    }
+
     fun updatePurchaseRecord(
         device: PhoneDevice,
         linkedPurchaseTxn: Transaction? = null,
+        addedRepairDelta: Double = 0.0,
         successMsg: String = "Purchase record updated"
     ) {
         viewModelScope.launch {
-            repo.updatePurchaseRecord(device, linkedPurchaseTxn, currentUser.value, activeRole.value)
+            repo.updatePurchaseRecord(device, linkedPurchaseTxn, addedRepairDelta, currentUser.value, activeRole.value)
                 .onSuccess { showMessage(successMsg) }
                 .onFailure { showMessage("Update error: ${it.message}") }
         }
