@@ -45,6 +45,7 @@ fun DealerBuyScreen(
     var currentGrade by remember { mutableStateOf(DeviceGrade.A) }
     var currentBuyPrice by remember { mutableStateOf("") }
     var currentSellPrice by remember { mutableStateOf("") }
+    var currentReadyNow by remember { mutableStateOf(true) }
 
     var paidNowText by remember { mutableStateOf("") }
     var paymentMode by remember { mutableStateOf(PaymentMode.BANK) }
@@ -194,6 +195,13 @@ fun DealerBuyScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = currentReadyNow, onCheckedChange = { currentReadyNow = it })
+                    Text(
+                        if (currentReadyNow) "Ready to Sell Immediately" else "Needs Repair / Refurb (Routes to Pipeline Value)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 Button(
                     onClick = {
                         val buy = currentBuyPrice.toDoubleOrNull() ?: 0.0
@@ -202,6 +210,7 @@ fun DealerBuyScreen(
                             return@Button
                         }
                         val sell = currentSellPrice.toDoubleOrNull() ?: (buy * 1.2)
+                        val isReady = currentReadyNow && currentGrade == DeviceGrade.A
                         val item = PhoneDevice(
                             imei = currentImei,
                             brand = currentBrand,
@@ -210,8 +219,8 @@ fun DealerBuyScreen(
                             storage = currentStorage,
                             color = currentColor,
                             grade = currentGrade,
-                            status = DeviceStatus.IN_STOCK,
-                            readyToSell = currentGrade == DeviceGrade.A,
+                            status = if (isReady) DeviceStatus.IN_STOCK else DeviceStatus.IN_REPAIR,
+                            readyToSell = isReady,
                             buyPrice = buy,
                             targetSellPrice = sell,
                             inventoryTags = if (selectedDealer?.isVerifiedDealer == true) {
@@ -219,7 +228,7 @@ fun DealerBuyScreen(
                             } else {
                                 listOf("Dealer Liquidation")
                             },
-                            diagnosticPassed = currentGrade == DeviceGrade.A
+                            diagnosticPassed = isReady
                         )
                         batchDevices = batchDevices + item
                         currentImei = ""

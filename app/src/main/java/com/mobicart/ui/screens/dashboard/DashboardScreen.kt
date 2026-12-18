@@ -66,9 +66,9 @@ fun DashboardScreen(
     val canDealerBuy = activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW)
     val canSell = activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.VIEW)
     val canViewAnalytics = !isSeller && activeRole.hasModulePermission(AppModuleKey.DASHBOARD_ANALYTICS, PermissionAction.VIEW)
-    val canViewProfit = activeRole.allowsFinancial(FinancialFieldPermission.PROFIT_MARGIN)
     val canViewPurchase = activeRole.allowsFinancial(FinancialFieldPermission.PURCHASE_AMOUNT)
     val canViewSelling = activeRole.allowsFinancial(FinancialFieldPermission.SELLING_PRICE)
+    val canViewDues = activeRole.allowsFinancial(FinancialFieldPermission.OUTSTANDING_DUES)
     val canViewCalendar = activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR)
 
     var showMonthMetrics by remember { mutableStateOf(false) }
@@ -235,131 +235,76 @@ fun DashboardScreen(
                 }
             }
 
-            // Dark Slate-Navy Overview Hero Card (respecting strict Seller cost/profit concealment)
-            val profitVal = if (showMonthMetrics) metrics.monthlyProfit else metrics.todayProfit
+            // Overview Pipeline & Financial Summary Cards (Net Profit kept exclusively in Reports)
             val salesVal = if (showMonthMetrics) metrics.monthlySales else metrics.todaySales
             val soldCount = if (showMonthMetrics) metrics.monthlySoldCount else metrics.todaySoldCount
+            val buyVal = if (showMonthMetrics) metrics.monthlyPurchases else metrics.todayPurchases
+            val buyCount = if (showMonthMetrics) metrics.monthlyPurchaseCount else metrics.todayPurchaseCount
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                shadowElevation = 4.dp
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(NavyTop, NavyBottom)))
-                        .padding(16.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (canViewAnalytics && canViewProfit) Icons.Default.TrendingUp else Icons.Default.Inventory2,
-                                    contentDescription = null,
-                                    tint = Color(0xFF34D399),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    if (canViewAnalytics && canViewProfit) "Net Profit" else "Ready Stock",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xFFCBD5E1)
-                                )
-                            }
-                            Text(
-                                text = if (canViewAnalytics && canViewProfit) {
-                                    Formatters.currency(profitVal)
-                                } else {
-                                    "${metrics.readyToSellCount} Ready"
-                                },
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (canViewAnalytics) "$soldCount sold" else "${metrics.currentStockCount} active in branch",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF94A3B8)
-                            )
-                        }
+                    OverviewPipelineCard(
+                        title = "Total Sales",
+                        subtitle = "Completed Revenue",
+                        value = if (canViewSelling && (canViewAnalytics || !isSeller)) Formatters.currency(salesVal)
+                        else if (canViewSelling) Formatters.currency(salesVal)
+                        else "$soldCount Sold",
+                        foot = "$soldCount unit(s)",
+                        icon = Icons.Default.ShoppingBag,
+                        accent = Color(0xFF134E35),
+                        containerColor = Color(0xFFECFDF5),
+                        onClick = { onNavigate(Routes.SOLD) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OverviewPipelineCard(
+                        title = "Total Buy",
+                        subtitle = "Purchases",
+                        value = if (canViewPurchase && !isSeller) Formatters.currency(buyVal) else "$buyCount Bought",
+                        foot = "$buyCount unit(s)",
+                        icon = Icons.Default.Inventory2,
+                        accent = Color(0xFF0D9488),
+                        containerColor = Color(0xFFF0FDFA),
+                        onClick = { onNavigate(Routes.BUY_PHONE) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = GlassCardBg
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OverviewPipelineCard(
+                        title = "Pipeline Value",
+                        subtitle = "Stock Under Repair",
+                        value = if (canViewPurchase && !isSeller) Formatters.currency(metrics.pipelineRepairValue)
+                        else "${metrics.pipelineRepairCount} Units",
+                        foot = "${metrics.pipelineRepairCount} unit(s) in repair",
+                        icon = Icons.Default.Build,
+                        accent = Color(0xFFD97706),
+                        containerColor = Color(0xFFFFFBEB),
+                        onClick = { onNavigate(if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OverviewPipelineCard(
+                        title = "Cash Receivable",
+                        subtitle = "Pending Dues",
+                        value = if (canViewDues) Formatters.currency(metrics.receivableDues) else "Restricted",
+                        foot = "Customer & dealer dues",
+                        icon = Icons.Default.CallReceived,
+                        accent = if (metrics.receivableDues > 0.0) Color(0xFFE11D48) else Color(0xFF059669),
+                        containerColor = if (metrics.receivableDues > 0.0) Color(0xFFFFF1F2) else Color(0xFFF8FAFC),
+                        onClick = {
+                            if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) ||
+                                activeRole.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.VIEW)
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 9.dp)
-                                ) {
-                                    Text("TOTAL SALES", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                                    Spacer(Modifier.height(2.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.Bottom,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = if (canViewSelling && canViewAnalytics) Formatters.currency(salesVal) else "$soldCount",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            "$soldCount units",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF94A3B8)
-                                        )
-                                    }
-                                }
+                                onNavigate(Routes.DUES)
                             }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = GlassCardBg
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 9.dp)
-                                ) {
-                                    Text("STOCK VALUE", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                                    Spacer(Modifier.height(2.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.Bottom,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = if (canViewPurchase && !isSeller) Formatters.currency(metrics.stockValuation)
-                                            else "${metrics.currentStockCount}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF34D399)
-                                        )
-                                        Text(
-                                            "${metrics.currentStockCount} unit(s)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF94A3B8)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
@@ -664,5 +609,79 @@ private fun StockPulseChip(
         Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
         Text("$count", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
         Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+    }
+}
+
+@Composable
+private fun OverviewPipelineCard(
+    title: String,
+    subtitle: String,
+    value: String,
+    foot: String,
+    icon: ImageVector,
+    accent: Color,
+    containerColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        shadowElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0F172A),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .background(containerColor, RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
+                }
+            }
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                foot,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF64748B),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

@@ -1,6 +1,8 @@
 package com.mobicart.ui.screens.sales
 
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -65,6 +67,34 @@ fun SellPhoneScreen(
     var saleChannel by remember(preselectedSaleChannel) {
         mutableStateOf(if (preselectedSaleChannel == "Dealer") "Dealer" else "Customer")
     }
+    var selectedLotDeviceIds by remember {
+        mutableStateOf(
+            preselectedDeviceId?.takeIf { id -> sellable.any { it.id == id } }?.let { setOf(it) } ?: emptySet()
+        )
+    }
+    var lotUnitPrices by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lotSearch by remember { mutableStateOf("") }
+    LaunchedEffect(sellable) {
+        val validIds = sellable.map { it.id }.toSet()
+        val filtered = selectedLotDeviceIds.filter { it in validIds }.toSet()
+        if (filtered.size != selectedLotDeviceIds.size) {
+            selectedLotDeviceIds = filtered
+        }
+    }
+    fun defaultLotPriceText(dev: PhoneDevice): String {
+        val base = dev.targetSellPrice.takeIf { it > 0.0 } ?: dev.minSellingPrice.takeIf { it > 0.0 } ?: 0.0
+        return if (base > 0.0) base.toLong().toString() else ""
+    }
+    fun lotUnitPrice(dev: PhoneDevice): Double {
+        return lotUnitPrices[dev.id]?.toDoubleOrNull()
+            ?: dev.targetSellPrice.takeIf { it > 0.0 }
+            ?: dev.minSellingPrice.takeIf { it > 0.0 }
+            ?: 0.0
+    }
+    val selectedLotDevices = remember(sellable, selectedLotDeviceIds) {
+        sellable.filter { it.id in selectedLotDeviceIds }
+    }
+
     var selectedDealerId by remember(dealers) { mutableStateOf(dealers.firstOrNull()?.id.orEmpty()) }
     var customerName by remember { mutableStateOf("") }
     var customerPhone by remember { mutableStateOf("") }
@@ -82,6 +112,7 @@ fun SellPhoneScreen(
     var cashSplitText by remember { mutableStateOf("") }
     var upiSplitText by remember { mutableStateOf("") }
     var paidNowText by remember { mutableStateOf("") }
+    var advanceMode by remember { mutableStateOf(PaymentMode.CASH) }
     var dueDaysText by remember { mutableStateOf("7") }
     var sellingDate by remember { mutableStateOf(System.currentTimeMillis()) }
     var followUpAt by remember { mutableStateOf<Long?>(null) }
@@ -107,13 +138,25 @@ fun SellPhoneScreen(
 
     if (showScanner) {
         ImeiScannerDialog(
-            title = "Scan Phone IMEI to Sell",
+            title = if (saleChannel == "Dealer") "Scan IMEI to Add to B2B Lot" else "Scan Phone IMEI to Sell",
             onImeiScanned = { scanned ->
                 showScanner = false
                 val match = sellable.firstOrNull { it.imei == scanned }
                 if (match != null) {
                     selectedDeviceId = match.id
-                    vm.showMessage("Loaded ${match.displayTitle()}")
+                    if (saleChannel == "Dealer") {
+                        val added = match.id !in selectedLotDeviceIds
+                        selectedLotDeviceIds = selectedLotDeviceIds + match.id
+                        if (lotUnitPrices[match.id] == null) {
+                            lotUnitPrices = lotUnitPrices + (match.id to defaultLotPriceText(match))
+                        }
+                        vm.showMessage(
+                            if (added) "Added ${match.displayTitle()} to B2B lot (${selectedLotDeviceIds.size} selected)"
+                            else "${match.displayTitle()} is already in the B2B lot"
+                        )
+                    } else {
+                        vm.showMessage("Loaded ${match.displayTitle()}")
+                    }
                 } else {
                     vm.showMessage("No in-stock phone found with IMEI $scanned")
                 }
@@ -127,12 +170,19 @@ fun SellPhoneScreen(
         AlertDialog(
             onDismissRequest = { completedSale = null },
             icon = { Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MobiColors.EmeraldSuccess) },
-            title = { Text("Sale Complete!", fontWeight = FontWeight.Bold) },
+            title = { Text(if (txn.itemCount > 1) "B2B Lot Sale Complete!" else "Sale Complete!", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Invoice: ${txn.invoiceNumber}", fontWeight = FontWeight.SemiBold)
-                    Text("Device: ${txn.itemTitle} (${dev.ram}/${dev.storage})")
-                    Text("Customer: ${txn.partyName} (${txn.partyPhone})")
+                    if (txn.itemCount > 1) {
+                        Text("Lot: ${txn.itemTitle} (${txn.itemCount} phones)")
+                        if (txn.imei.isNotBlank()) {
+                            Text("IMEIs: ${txn.imei.replace(",", ", ")}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        }
+                    } else {
+                        Text("Device: ${txn.itemTitle} (${dev.ram}/${dev.storage})")
+                    }
+                    Text("${if (txn.itemCount > 1) "Dealer" else "Customer"}: ${txn.partyName} (${txn.partyPhone})")
                     Text("Selling Price: ${Formatters.currency(txn.amount)} | Warranty: ${txn.warrantyDays} days")
                     if (!isSeller && isPinUnlocked) {
                         Text("Net Profit: ${Formatters.currency(txn.profit)}", color = MobiColors.EmeraldSuccess, fontWeight = FontWeight.Bold)
@@ -191,13 +241,33 @@ fun SellPhoneScreen(
         )
     }
 
-    val sellPrice = sellPriceText.toDoubleOrNull() ?: 0.0
+    val isDealerLotMode = saleChannel == "Dealer"
+    val sellPrice = if (isDealerLotMode) {
+        selectedLotDevices.sumOf { lotUnitPrice(it) }
+    } else {
+        sellPriceText.toDoubleOrNull() ?: 0.0
+    }
     val discount = discountText.toDoubleOrNull() ?: 0.0
     val netSale = (sellPrice - discount).coerceAtLeast(0.0)
-    val belowMinForSeller = selectedDevice != null &&
-        isSeller &&
-        selectedDevice.minSellingPrice > 0.0 &&
-        netSale < selectedDevice.minSellingPrice
+    val lotBelowMinDevices = remember(isDealerLotMode, isSeller, selectedLotDevices, sellPrice, discount, lotUnitPrices) {
+        if (!isDealerLotMode || !isSeller || selectedLotDevices.isEmpty() || sellPrice <= 0.0) {
+            emptyList()
+        } else {
+            selectedLotDevices.filter { dev ->
+                val uPrice = lotUnitPrice(dev)
+                val uNet = (uPrice - discount * (uPrice / sellPrice)).coerceAtLeast(0.0)
+                dev.minSellingPrice > 0.0 && uNet < dev.minSellingPrice
+            }
+        }
+    }
+    val belowMinForSeller = if (isDealerLotMode) {
+        lotBelowMinDevices.isNotEmpty()
+    } else {
+        selectedDevice != null &&
+            isSeller &&
+            selectedDevice.minSellingPrice > 0.0 &&
+            netSale < selectedDevice.minSellingPrice
+    }
 
     Column(
         modifier = Modifier
@@ -234,92 +304,307 @@ fun SellPhoneScreen(
                 return "${d.displayTitle()} ($tail)"
             }
 
-            DropdownField(
-                label = "Select In-Stock Device",
-                selected = selectedDevice?.let(::safeSellLabel) ?: "",
-                options = sellable.map(::safeSellLabel),
-                onSelected = { label ->
-                    sellable.firstOrNull { safeSellLabel(it) == label }
-                        ?.let { selectedDeviceId = it.id }
-                }
-            )
-
-            selectedDevice?.let { dev ->
-                val estProfit = netSale - dev.totalCost()
-                @Suppress("USELESS_ELVIS")
-                val safeImei = (dev.imei as String?).orEmpty()
-                @Suppress("USELESS_ELVIS")
-                val safeRam = (dev.ram as String?).orEmpty()
-                @Suppress("USELESS_ELVIS")
-                val safeStorage = (dev.storage as String?).orEmpty()
-                @Suppress("USELESS_ELVIS")
-                val safeGrade = (dev.grade as String?).orEmpty().ifBlank { DeviceGrade.A }
-                ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(dev.displayTitle(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            GradeBadge(safeGrade)
-                        }
-                        Text("IMEI: $safeImei • $safeRam/$safeStorage • ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                    if (dev.minSellingPrice > 0) {
-                        Text("Admin Minimum Price: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning, fontWeight = FontWeight.Bold)
-                    }
-                    // Hide cost & profit completely from Sellers
-                    if (!isSeller) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Cost Basis: ", style = MaterialTheme.typography.bodySmall)
-                                PinProtectedAmount(
-                                    amount = dev.totalCost(),
-                                    isUnlocked = isPinUnlocked,
-                                    onRequestUnlock = { onRequestPin {} },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MobiColors.IndigoPrimary
-                                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !isDealerLotMode,
+                    onClick = { saleChannel = "Customer" },
+                    label = { Text("Customer (Retail)") }
+                )
+                FilterChip(
+                    selected = isDealerLotMode,
+                    onClick = {
+                        saleChannel = "Dealer"
+                        if (selectedLotDeviceIds.isEmpty() && selectedDeviceId.isNotBlank()) {
+                            selectedLotDeviceIds = setOf(selectedDeviceId)
+                            selectedDevice?.let { d ->
+                                if (lotUnitPrices[d.id] == null) {
+                                    lotUnitPrices = lotUnitPrices + (d.id to defaultLotPriceText(d))
+                                }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Net Profit: ", style = MaterialTheme.typography.bodySmall)
-                                PinProtectedAmount(
-                                    amount = estProfit,
-                                    isUnlocked = isPinUnlocked,
-                                    onRequestUnlock = { onRequestPin {} },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (estProfit >= 0) MobiColors.EmeraldSuccess else MobiColors.RoseDanger
-                                )
+                        }
+                        dealers.firstOrNull { it.id == selectedDealerId }?.let { d ->
+                            customerName = d.shopName
+                            customerPhone = d.phone
+                            if (d.gstin.isNotBlank()) gstText = d.gstin
+                        }
+                    },
+                    label = { Text("Dealer (B2B Lot)") }
+                )
+            }
+
+            if (isDealerLotMode) {
+                val filteredLotPhones = remember(sellable, lotSearch) {
+                    val q = lotSearch.trim()
+                    if (q.isBlank()) sellable
+                    else sellable.filter { d ->
+                        d.displayTitle().contains(q, ignoreCase = true) ||
+                            d.imei.contains(q, ignoreCase = true) ||
+                            d.grade.contains(q, ignoreCase = true)
+                    }
+                }
+                fun toggleLotDevice(dev: PhoneDevice, checked: Boolean) {
+                    selectedLotDeviceIds = if (checked) {
+                        selectedLotDeviceIds + dev.id
+                    } else {
+                        selectedLotDeviceIds - dev.id
+                    }
+                    if (checked && lotUnitPrices[dev.id] == null) {
+                        lotUnitPrices = lotUnitPrices + (dev.id to defaultLotPriceText(dev))
+                    }
+                }
+
+                ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Select Mobiles for B2B Lot (${selectedLotDevices.size} selected)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    val ready = sellable.filter { it.readyToSell || it.diagnosticPassed }
+                                    val updatedPrices = lotUnitPrices.toMutableMap()
+                                    ready.forEach { d -> if (updatedPrices[d.id] == null) updatedPrices[d.id] = defaultLotPriceText(d) }
+                                    lotUnitPrices = updatedPrices
+                                    selectedLotDeviceIds = ready.map { it.id }.toSet()
+                                }
+                            ) { Text("Ready Only") }
+                            TextButton(
+                                onClick = {
+                                    val updatedPrices = lotUnitPrices.toMutableMap()
+                                    filteredLotPhones.forEach { d -> if (updatedPrices[d.id] == null) updatedPrices[d.id] = defaultLotPriceText(d) }
+                                    lotUnitPrices = updatedPrices
+                                    selectedLotDeviceIds = selectedLotDeviceIds + filteredLotPhones.map { it.id }
+                                }
+                            ) { Text("All") }
+                            if (selectedLotDeviceIds.isNotEmpty()) {
+                                TextButton(onClick = { selectedLotDeviceIds = emptySet() }) { Text("Clear") }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = lotSearch,
+                            onValueChange = { lotSearch = it },
+                            placeholder = { Text("Search brand, model or IMEI...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (filteredLotPhones.isEmpty()) {
+                            Text(
+                                "No matching in-stock phones found.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MobiColors.TextMuted
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 340.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                filteredLotPhones.forEach { dev ->
+                                    val isChecked = dev.id in selectedLotDeviceIds
+                                    @Suppress("USELESS_ELVIS")
+                                    val safeImei = (dev.imei as String?).orEmpty()
+                                    @Suppress("USELESS_ELVIS")
+                                    val safeRam = (dev.ram as String?).orEmpty()
+                                    @Suppress("USELESS_ELVIS")
+                                    val safeStorage = (dev.storage as String?).orEmpty()
+                                    @Suppress("USELESS_ELVIS")
+                                    val safeGrade = (dev.grade as String?).orEmpty().ifBlank { DeviceGrade.A }
+                                    val unitPriceVal = lotUnitPrice(dev)
+                                    val unitBelowMin = isChecked && isSeller && dev.minSellingPrice > 0.0 && unitPriceVal < dev.minSellingPrice
+
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { toggleLotDevice(dev, !isChecked) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isChecked) Color(0xFFF0FDF4) else MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(
+                                            width = if (isChecked) 1.5.dp else 1.dp,
+                                            color = if (isChecked) MobiColors.EmeraldSuccess else Color(0xFFE2E8F0)
+                                        )
+                                    ) {
+                                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = isChecked,
+                                                    onCheckedChange = { checked -> toggleLotDevice(dev, checked) }
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(dev.displayTitle(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                                        GradeBadge(safeGrade)
+                                                    }
+                                                    Text(
+                                                        "IMEI: $safeImei • $safeRam/$safeStorage • ${vm.branchName(dev.branchId)}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MobiColors.TextMuted
+                                                    )
+                                                    if (dev.minSellingPrice > 0.0) {
+                                                        Text(
+                                                            "Min Price: ${Formatters.currency(dev.minSellingPrice)}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MobiColors.AmberWarning,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (isChecked) {
+                                                OutlinedTextField(
+                                                    value = lotUnitPrices[dev.id] ?: defaultLotPriceText(dev),
+                                                    onValueChange = { raw ->
+                                                        val cleaned = raw.filter { c -> c.isDigit() || c == '.' }
+                                                        lotUnitPrices = lotUnitPrices + (dev.id to cleaned)
+                                                    },
+                                                    label = { Text("Unit B2B Price (₹)") },
+                                                    isError = unitBelowMin,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                if (unitBelowMin) {
+                                                    Text(
+                                                        "Below Admin minimum ₹${dev.minSellingPrice.toLong()}",
+                                                        color = MobiColors.RoseDanger,
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (selectedLotDevices.isNotEmpty()) {
+                            val lotCostTotal = selectedLotDevices.sumOf { it.totalCost() }
+                            val lotEstProfit = netSale - lotCostTotal
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("${selectedLotDevices.size} Phones Selected", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                                    Text("Subtotal: ${Formatters.currency(sellPrice)}", fontWeight = FontWeight.Bold, color = Color(0xFF134E35))
+                                }
+                                if (!isSeller) {
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Cost: ", style = MaterialTheme.typography.labelSmall)
+                                            PinProtectedAmount(
+                                                amount = lotCostTotal,
+                                                isUnlocked = isPinUnlocked,
+                                                onRequestUnlock = { onRequestPin {} },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MobiColors.IndigoPrimary
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Est. Profit: ", style = MaterialTheme.typography.labelSmall)
+                                            PinProtectedAmount(
+                                                amount = lotEstProfit,
+                                                isUnlocked = isPinUnlocked,
+                                                onRequestUnlock = { onRequestPin {} },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (lotEstProfit >= 0) MobiColors.EmeraldSuccess else MobiColors.RoseDanger
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                DropdownField(
+                    label = "Select In-Stock Device",
+                    selected = selectedDevice?.let(::safeSellLabel) ?: "",
+                    options = sellable.map(::safeSellLabel),
+                    onSelected = { label ->
+                        sellable.firstOrNull { safeSellLabel(it) == label }
+                            ?.let { selectedDeviceId = it.id }
+                    }
+                )
+
+                selectedDevice?.let { dev ->
+                    val estProfit = netSale - dev.totalCost()
+                    @Suppress("USELESS_ELVIS")
+                    val safeImei = (dev.imei as String?).orEmpty()
+                    @Suppress("USELESS_ELVIS")
+                    val safeRam = (dev.ram as String?).orEmpty()
+                    @Suppress("USELESS_ELVIS")
+                    val safeStorage = (dev.storage as String?).orEmpty()
+                    @Suppress("USELESS_ELVIS")
+                    val safeGrade = (dev.grade as String?).orEmpty().ifBlank { DeviceGrade.A }
+                    ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(dev.displayTitle(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                GradeBadge(safeGrade)
+                            }
+                            Text("IMEI: $safeImei • $safeRam/$safeStorage • ${vm.branchName(dev.branchId)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        if (dev.minSellingPrice > 0) {
+                            Text("Admin Minimum Price: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning, fontWeight = FontWeight.Bold)
+                        }
+                        // Hide cost & profit completely from Sellers
+                        if (!isSeller) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Cost Basis: ", style = MaterialTheme.typography.bodySmall)
+                                    PinProtectedAmount(
+                                        amount = dev.totalCost(),
+                                        isUnlocked = isPinUnlocked,
+                                        onRequestUnlock = { onRequestPin {} },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MobiColors.IndigoPrimary
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Net Profit: ", style = MaterialTheme.typography.bodySmall)
+                                    PinProtectedAmount(
+                                        amount = estProfit,
+                                        isUnlocked = isPinUnlocked,
+                                        onRequestUnlock = { onRequestPin {} },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (estProfit >= 0) MobiColors.EmeraldSuccess else MobiColors.RoseDanger
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-        }
+            }
 
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    if (saleChannel == "Dealer") "Sell to Dealer (B2B Lot / Liquidation)" else "Customer, Pricing & Payment",
+                    if (isDealerLotMode) "Dealer B2B Lot Details & Payment" else "Customer, Pricing & Payment",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = saleChannel == "Customer",
-                        onClick = { saleChannel = "Customer" },
-                        label = { Text("Customer (Retail)") }
-                    )
-                    FilterChip(
-                        selected = saleChannel == "Dealer",
-                        onClick = {
-                            saleChannel = "Dealer"
-                            dealers.firstOrNull { it.id == selectedDealerId }?.let { d ->
-                                customerName = d.shopName
-                                customerPhone = d.phone
-                                if (d.gstin.isNotBlank()) gstText = d.gstin
-                            }
-                        },
-                        label = { Text("Dealer (B2B Lot)") }
-                    )
-                }
-                if (saleChannel == "Dealer" && dealers.isNotEmpty()) {
+                if (isDealerLotMode && dealers.isNotEmpty()) {
                     val chosenDealer = dealers.firstOrNull { it.id == selectedDealerId } ?: dealers.first()
                     DropdownField(
                         label = "Select Verified B2B Dealer",
@@ -338,7 +623,7 @@ fun SellPhoneScreen(
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = { customerName = it },
-                    label = { Text(if (saleChannel == "Dealer") "Dealer / Business Name *" else "Customer Name *") },
+                    label = { Text(if (isDealerLotMode) "Dealer / Business Name *" else "Customer Name *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -351,27 +636,45 @@ fun SellPhoneScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = sellPriceText,
-                        onValueChange = { sellPriceText = it.filter { c -> c.isDigit() || c == '.' } },
-                        label = { Text("Selling Price (₹) *") },
-                        isError = belowMinForSeller,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (isDealerLotMode) {
+                        OutlinedTextField(
+                            value = if (sellPrice > 0.0) sellPrice.toLong().toString() else "0",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Lot Total (${selectedLotDevices.size} units)") },
+                            isError = belowMinForSeller,
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = sellPriceText,
+                            onValueChange = { sellPriceText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Selling Price (₹) *") },
+                            isError = belowMinForSeller,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     OutlinedTextField(
                         value = discountText,
                         onValueChange = { discountText = it.filter { c -> c.isDigit() || c == '.' } },
-                        label = { Text("Discount (₹)") },
+                        label = { Text(if (isDealerLotMode) "Lot Discount (₹)" else "Discount (₹)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 if (belowMinForSeller) {
+                    val warningMsg = if (isDealerLotMode) {
+                        val firstBad = lotBelowMinDevices.first()
+                        "Cannot sell ${firstBad.displayTitle()} below Admin Minimum Price (₹${firstBad.minSellingPrice.toLong()})."
+                    } else {
+                        "Cannot sell below Admin Minimum Selling Price (₹${selectedDevice?.minSellingPrice?.toLong()})."
+                    }
                     Text(
-                        "Cannot sell below Admin Minimum Selling Price (₹${selectedDevice?.minSellingPrice?.toLong()}).",
+                        warningMsg,
                         color = MobiColors.RoseDanger,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold
@@ -433,6 +736,21 @@ fun SellPhoneScreen(
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                        if ((paidNowText.toDoubleOrNull() ?: 0.0) > 0.0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Advance Received Via:", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                                listOf(PaymentMode.CASH, PaymentMode.UPI).forEach { mode ->
+                                    FilterChip(
+                                        selected = advanceMode == mode,
+                                        onClick = { advanceMode = mode },
+                                        label = { Text(mode) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -527,27 +845,28 @@ fun SellPhoneScreen(
         }
 
         Button(
-            enabled = selectedDevice != null && !belowMinForSeller,
+            enabled = if (isDealerLotMode) (selectedLotDevices.isNotEmpty() && !belowMinForSeller) else (selectedDevice != null && !belowMinForSeller),
             onClick = {
-                val dev = selectedDevice ?: return@Button
                 if (customerName.isBlank() || sellPrice <= 0.0) {
-                    vm.showMessage("Enter customer name and selling price.")
+                    vm.showMessage(if (isDealerLotMode) "Enter dealer name and unit prices." else "Enter customer name and selling price.")
                     return@Button
+                }
+                val paidNow = when (paymentMode) {
+                    PaymentMode.SPLIT -> ((cashSplitText.toDoubleOrNull() ?: 0.0) + (upiSplitText.toDoubleOrNull() ?: 0.0))
+                    PaymentMode.DUE -> paidNowText.toDoubleOrNull() ?: 0.0
+                    else -> netSale
                 }
                 val cashAmt = when (paymentMode) {
                     PaymentMode.CASH -> netSale
                     PaymentMode.SPLIT -> cashSplitText.toDoubleOrNull() ?: 0.0
+                    PaymentMode.DUE -> if (advanceMode == PaymentMode.CASH) paidNow else 0.0
                     else -> 0.0
                 }
                 val upiAmt = when (paymentMode) {
                     PaymentMode.UPI -> netSale
                     PaymentMode.SPLIT -> upiSplitText.toDoubleOrNull() ?: 0.0
+                    PaymentMode.DUE -> if (advanceMode == PaymentMode.UPI) paidNow else 0.0
                     else -> 0.0
-                }
-                val paidNow = when (paymentMode) {
-                    PaymentMode.SPLIT -> (cashAmt + upiAmt)
-                    PaymentMode.DUE -> paidNowText.toDoubleOrNull() ?: 0.0
-                    else -> netSale
                 }
                 if (paidNow > netSale + 0.01) {
                     vm.showMessage("Paid amount (${Formatters.currency(paidNow)}) cannot exceed Net Payable (${Formatters.currency(netSale)}).")
@@ -559,7 +878,7 @@ fun SellPhoneScreen(
                             BuySellReminderDraft(
                                 category = ReminderCategory.MISSING_ACCESSORY_HANDOVER,
                                 scheduledAt = missingAccessoryAt!!,
-                                notes = missingAccessoryNote.ifBlank { "Handover pending accessories to customer" }
+                                notes = missingAccessoryNote.ifBlank { "Handover pending accessories" }
                             )
                         )
                     }
@@ -573,33 +892,82 @@ fun SellPhoneScreen(
                         )
                     }
                 }
-                vm.sellDevice(
-                    device = dev,
-                    customerName = customerName,
-                    customerPhone = customerPhone,
-                    sellingPrice = sellPrice,
-                    discount = discount,
-                    paidAmount = paidNow,
-                    cashAmount = cashAmt,
-                    upiAmount = upiAmt,
-                    paymentMode = paymentMode,
-                    dueDays = dueDaysText.toIntOrNull() ?: 7,
-                    warrantyDays = warrantyDaysText.toIntOrNull() ?: shopConfig.defaultWarrantyDays,
-                    gstNumber = gstText,
-                    sellingDate = sellingDate,
-                    saleChannel = saleChannel,
-                    soldToDealerId = if (saleChannel == "Dealer") selectedDealerId else "",
-                    followUpAt = followUpAt,
-                    reminders = saleReminders
-                ) { txn ->
-                    completedSale = txn to dev
-                    customerName = ""
-                    customerPhone = ""
-                    remindMissingAccessory = false
-                    missingAccessoryNote = ""
-                    remindPartialPayment = false
-                    partialPaymentNote = ""
-                    followUpAt = null
+                if (isDealerLotMode) {
+                    if (selectedLotDevices.isEmpty()) {
+                        vm.showMessage("Select at least one mobile for the B2B lot.")
+                        return@Button
+                    }
+                    val lotPairs = selectedLotDevices.map { dev -> dev to lotUnitPrice(dev) }
+                    if (lotPairs.any { it.second <= 0.0 }) {
+                        vm.showMessage("Every selected phone in the B2B lot must have a price > ₹0.")
+                        return@Button
+                    }
+                    vm.sellDealerLot(
+                        lotItems = lotPairs,
+                        dealerName = customerName,
+                        dealerPhone = customerPhone,
+                        discount = discount,
+                        paidAmount = paidNow,
+                        cashAmount = cashAmt,
+                        upiAmount = upiAmt,
+                        paymentMode = paymentMode,
+                        dueDays = dueDaysText.toIntOrNull() ?: 7,
+                        warrantyDays = warrantyDaysText.toIntOrNull() ?: shopConfig.defaultWarrantyDays,
+                        gstNumber = gstText,
+                        sellingDate = sellingDate,
+                        soldToDealerId = selectedDealerId,
+                        followUpAt = followUpAt,
+                        reminders = saleReminders
+                    ) { txn ->
+                        completedSale = txn to selectedLotDevices.first()
+                        selectedLotDeviceIds = emptySet()
+                        lotUnitPrices = emptyMap()
+                        discountText = "0"
+                        cashSplitText = ""
+                        upiSplitText = ""
+                        paidNowText = ""
+                        customerName = ""
+                        customerPhone = ""
+                        remindMissingAccessory = false
+                        missingAccessoryNote = ""
+                        remindPartialPayment = false
+                        partialPaymentNote = ""
+                        followUpAt = null
+                    }
+                } else {
+                    val dev = selectedDevice ?: return@Button
+                    vm.sellDevice(
+                        device = dev,
+                        customerName = customerName,
+                        customerPhone = customerPhone,
+                        sellingPrice = sellPrice,
+                        discount = discount,
+                        paidAmount = paidNow,
+                        cashAmount = cashAmt,
+                        upiAmount = upiAmt,
+                        paymentMode = paymentMode,
+                        dueDays = dueDaysText.toIntOrNull() ?: 7,
+                        warrantyDays = warrantyDaysText.toIntOrNull() ?: shopConfig.defaultWarrantyDays,
+                        gstNumber = gstText,
+                        sellingDate = sellingDate,
+                        saleChannel = saleChannel,
+                        soldToDealerId = "",
+                        followUpAt = followUpAt,
+                        reminders = saleReminders
+                    ) { txn ->
+                        completedSale = txn to dev
+                        discountText = "0"
+                        cashSplitText = ""
+                        upiSplitText = ""
+                        paidNowText = ""
+                        customerName = ""
+                        customerPhone = ""
+                        remindMissingAccessory = false
+                        missingAccessoryNote = ""
+                        remindPartialPayment = false
+                        partialPaymentNote = ""
+                        followUpAt = null
+                    }
                 }
             },
             modifier = Modifier
@@ -608,7 +976,10 @@ fun SellPhoneScreen(
         ) {
             Icon(Icons.Default.ReceiptLong, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Complete Sale & Generate Invoice")
+            Text(
+                if (isDealerLotMode) "Complete B2B Lot (${selectedLotDevices.size}) & Generate Invoice"
+                else "Complete Sale & Generate Invoice"
+            )
         }
         }
         Spacer(Modifier.height(16.dp))

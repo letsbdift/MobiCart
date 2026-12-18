@@ -25,6 +25,8 @@ import com.mobicart.ui.components.DateFilterBar
 import com.mobicart.ui.components.DateFilterState
 import com.mobicart.ui.components.DateRangePreset
 import com.mobicart.ui.components.DropdownField
+import com.mobicart.ui.components.FullScreenPhotoDialog
+import com.mobicart.ui.components.PhotoGalleryStrip
 import com.mobicart.ui.components.ReusableDateField
 import com.mobicart.ui.components.ReusableDateTimeField
 import com.mobicart.ui.theme.MobiColors
@@ -545,6 +547,16 @@ fun KycManagementScreen(vm: MobiCartViewModel) {
     var search by remember { mutableStateOf("") }
     var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
     var scheduleKycDevice by remember { mutableStateOf<PhoneDevice?>(null) }
+    var zoomedKycPhoto by remember { mutableStateOf<Triple<String, String, List<String>>?>(null) }
+
+    zoomedKycPhoto?.let { (url, title, urls) ->
+        FullScreenPhotoDialog(
+            url = url,
+            title = title,
+            galleryUrls = urls,
+            onDismiss = { zoomedKycPhoto = null }
+        )
+    }
 
     scheduleKycDevice?.let { dev ->
         var reminderAt by remember(dev.id) { mutableStateOf<Long?>(System.currentTimeMillis() + 86_400_000L) }
@@ -636,17 +648,17 @@ fun KycManagementScreen(vm: MobiCartViewModel) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MobiColors.TextMuted
                         )
-                        if (dev.kycImageUrls.isNotEmpty() || dev.devicePhotoUrls.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(dev.kycImageUrls + dev.devicePhotoUrls) { url ->
-                                    AsyncImage(
-                                        model = url,
-                                        contentDescription = "KYC/Device image",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp))
-                                    )
+                        val combinedUrls = (dev.kycImageUrls.orEmpty() + dev.devicePhotoUrls.orEmpty() + listOfNotNull(dev.sellerSignatureUrl.takeIf { it.isNotBlank() }))
+                            .filter { it.isNotBlank() }
+                        if (combinedUrls.isNotEmpty()) {
+                            PhotoGalleryStrip(
+                                label = "KYC & Device Photos",
+                                urls = combinedUrls,
+                                emptyMessage = "",
+                                onPhotoTap = { url, title ->
+                                    zoomedKycPhoto = Triple(url, "${dev.customerName.ifBlank { "KYC" }} • $title", combinedUrls)
                                 }
-                            }
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!dev.kycComplete && canEditKyc) {

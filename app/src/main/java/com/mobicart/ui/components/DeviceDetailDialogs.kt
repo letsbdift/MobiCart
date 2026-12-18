@@ -3,14 +3,18 @@ package com.mobicart.ui.components
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -23,10 +27,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -38,55 +46,267 @@ import com.mobicart.ui.viewmodel.MobiCartViewModel
 import com.mobicart.util.DocumentExporter
 import com.mobicart.util.Formatters
 import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.roundToInt
+
+/**
+ * Resolves any stored photo reference (HTTPS Firebase URL, Base64 data URI, content URI,
+ * or local file path/URI) into a Coil-compatible model so thumbnails and lightbox always load.
+ */
+@Composable
+fun rememberResolvedImageModel(rawUrl: String): Any? {
+    return remember(rawUrl) {
+        val trimmed = rawUrl.trim()
+        when {
+            trimmed.isBlank() -> null
+            trimmed.startsWith("data:image", ignoreCase = true) -> {
+                val b64 = trimmed.substringAfter("base64,", "")
+                if (b64.isNotBlank()) {
+                    runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                } else null
+            }
+            trimmed.startsWith("/") -> File(trimmed)
+            trimmed.startsWith("file://", ignoreCase = true) -> {
+                val path = Uri.parse(trimmed).path
+                if (!path.isNullOrBlank()) File(path) else Uri.parse(trimmed)
+            }
+            else -> trimmed
+        }
+    }
+}
 
 @Composable
 fun FullScreenPhotoDialog(
     url: String,
     title: String,
+    galleryUrls: List<String> = listOf(url),
     onDismiss: () -> Unit
 ) {
+    val cleanUrls = remember(galleryUrls, url) {
+        galleryUrls.filter { it.isNotBlank() }.distinct().ifEmpty { listOf(url) }
+    }
+    var currentIndex by remember(url, cleanUrls) {
+        mutableStateOf(cleanUrls.indexOf(url).coerceAtLeast(0))
+    }
+    val activeUrl = cleanUrls.getOrElse(currentIndex) { url }
+
+    var scale by remember(activeUrl) { mutableFloatStateOf(1f) }
+    var offsetX by remember(activeUrl) { mutableFloatStateOf(0f) }
+    var offsetY by remember(activeUrl) { mutableFloatStateOf(0f) }
+    var retryTick by remember(activeUrl) { mutableIntStateOf(0) }
+    var isLoading by remember(activeUrl, retryTick) { mutableStateOf(true) }
+    var hasError by remember(activeUrl, retryTick) { mutableStateOf(false) }
+
+    val imageModel = rememberResolvedImageModel(activeUrl)
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.85f),
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.88f),
             shape = RoundedCornerShape(18.dp),
             color = Color(0xFF0F172A)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                // Top Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        title,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            title,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (cleanUrls.size > 1) {
+                            Text(
+                                "Photo ${currentIndex + 1} of ${cleanUrls.size}",
+                                color = Color(0xFF94A3B8),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close Photo", tint = Color.White)
                     }
                 }
+
+                // Zoomable Photo Canvas
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(10.dp),
+                        .padding(8.dp)
+                        .pointerInput(activeUrl) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.1f) {
+                                        scale = 1f
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(activeUrl) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                scale = nextScale
+                                if (nextScale > 1f) {
+                                    offsetX += pan.x
+                                    offsetY += pan.y
+                                } else {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = url,
-                        contentDescription = title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (imageModel == null || hasError) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.BrokenImage,
+                                contentDescription = null,
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Text(
+                                if (activeUrl.startsWith("file://")) {
+                                    "Photo file is stored only on the original capture device."
+                                } else {
+                                    "Unable to load photograph."
+                                },
+                                color = Color(0xFFCBD5E1),
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = { retryTick++ },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                        }
+                    } else {
+                        key(retryTick) {
+                            AsyncImage(
+                                model = imageModel,
+                                contentDescription = title,
+                                contentScale = ContentScale.Fit,
+                                onLoading = {
+                                    isLoading = true
+                                    hasError = false
+                                },
+                                onSuccess = {
+                                    isLoading = false
+                                    hasError = false
+                                },
+                                onError = {
+                                    isLoading = false
+                                    hasError = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer(
+                                        scaleX = scale,
+                                        scaleY = scale,
+                                        translationX = offsetX,
+                                        translationY = offsetY
+                                    )
+                            )
+                        }
+                        if (isLoading) {
+                            CircularProgressIndicator(color = Color.White)
+                        }
+                    }
+                }
+
+                // Bottom Zoom & Gallery Controls
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1E293B))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (cleanUrls.size > 1) {
+                            IconButton(
+                                enabled = currentIndex > 0,
+                                onClick = { currentIndex-- }
+                            ) {
+                                Icon(
+                                    Icons.Default.ChevronLeft,
+                                    contentDescription = "Previous",
+                                    tint = if (currentIndex > 0) Color.White else Color(0xFF475569)
+                                )
+                            }
+                            IconButton(
+                                enabled = currentIndex < cleanUrls.lastIndex,
+                                onClick = { currentIndex++ }
+                            ) {
+                                Icon(
+                                    Icons.Default.ChevronRight,
+                                    contentDescription = "Next",
+                                    tint = if (currentIndex < cleanUrls.lastIndex) Color.White else Color(0xFF475569)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = {
+                                scale = (scale - 0.5f).coerceAtLeast(1f)
+                                if (scale <= 1f) {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.ZoomOut, contentDescription = "Zoom Out", tint = Color.White)
+                        }
+                        Text(
+                            "${(scale * 100).roundToInt()}%",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { scale = (scale + 0.5f).coerceAtMost(5f) }) {
+                            Icon(Icons.Default.ZoomIn, contentDescription = "Zoom In", tint = Color.White)
+                        }
+                        if (scale > 1.05f || offsetX != 0f || offsetY != 0f) {
+                            TextButton(
+                                onClick = {
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            ) {
+                                Text("Reset", color = Color(0xFF38BDF8))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -98,7 +318,8 @@ fun PhotoGalleryStrip(
     label: String,
     urls: List<String>,
     emptyMessage: String,
-    onPhotoTap: (String, String) -> Unit
+    onPhotoTap: (String, String) -> Unit,
+    onRemovePhoto: ((String) -> Unit)? = null
 ) {
     val cleanUrls = remember(urls) { urls.filter { it.isNotBlank() }.distinct() }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -123,20 +344,71 @@ fun PhotoGalleryStrip(
             }
         } else {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(cleanUrls) { index, url ->
+                itemsIndexed(cleanUrls, key = { idx, u -> "$idx:${u.takeLast(24)}" }) { index, url ->
+                    val model = rememberResolvedImageModel(url)
+                    var isLoading by remember(url) { mutableStateOf(model != null) }
+                    var hasError by remember(url) { mutableStateOf(model == null) }
+
                     Box(
                         modifier = Modifier
                             .size(84.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFFE2E8F0))
-                            .clickable { onPhotoTap(url, "$label #${index + 1}") }
+                            .clickable { onPhotoTap(url, "$label #${index + 1}") },
+                        contentAlignment = Alignment.Center
                     ) {
-                        AsyncImage(
-                            model = url,
-                            contentDescription = "$label ${index + 1}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        if (model != null && !hasError) {
+                            AsyncImage(
+                                model = model,
+                                contentDescription = "$label ${index + 1}",
+                                contentScale = ContentScale.Crop,
+                                onLoading = {
+                                    isLoading = true
+                                    hasError = false
+                                },
+                                onSuccess = {
+                                    isLoading = false
+                                    hasError = false
+                                },
+                                onError = {
+                                    isLoading = false
+                                    hasError = true
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else if (hasError) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Default.BrokenImage,
+                                    contentDescription = "Photo unavailable",
+                                    tint = MobiColors.TextMuted,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text("Tap", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                            }
+                        }
+                        if (onRemovePhoto != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .clickable { onRemovePhoto(url) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Remove photo",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -195,7 +467,7 @@ fun PurchaseAndDeviceDetailDialog(
     }
 
     var isEditing by remember(device.id) { mutableStateOf(false) }
-    var zoomedPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var zoomedPhoto by remember { mutableStateOf<Triple<String, String, List<String>>?>(null) }
     var previewPdfUri by remember { mutableStateOf<Uri?>(null) }
 
     // Editable state initialized cleanly from existing record (preserving all photos & history)
@@ -284,17 +556,23 @@ fun PurchaseAndDeviceDetailDialog(
         if (uris.isNotEmpty()) {
             isUploadingPhoto = true
             scope.launch {
+                var added = 0
                 for (uri in uris) {
                     vm.compressAndUploadImage(uri, "devices", device.imei.ifBlank { "phone" })
-                        .onSuccess { url -> editDevicePhotos = editDevicePhotos + url }
+                        .onSuccess { url ->
+                            editDevicePhotos = editDevicePhotos + url
+                            added++
+                        }
+                        .onFailure { vm.showMessage("Photo upload failed: ${it.message}") }
                 }
                 isUploadingPhoto = false
+                if (added > 0) vm.showMessage("Added $added photo(s)")
             }
         }
     }
 
-    zoomedPhoto?.let { (url, title) ->
-        FullScreenPhotoDialog(url = url, title = title, onDismiss = { zoomedPhoto = null })
+    zoomedPhoto?.let { (url, title, urls) ->
+        FullScreenPhotoDialog(url = url, title = title, galleryUrls = urls, onDismiss = { zoomedPhoto = null })
     }
     previewPdfUri?.let { uri ->
         PdfPreviewDialog(pdfUri = uri, title = "Shapath Patra - ${device.imei}", onDismiss = { previewPdfUri = null })
@@ -364,11 +642,14 @@ fun PurchaseAndDeviceDetailDialog(
                     if (isUploadingPhoto) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
                     // Photographs Section (always visible in both View & Edit; preserves existing photos)
+                    val shownDeviceUrls = (if (isEditing) editDevicePhotos else device.devicePhotoUrls.orEmpty())
+                        .filter { it.isNotBlank() }
                     PhotoGalleryStrip(
                         label = "Mobile Photographs",
-                        urls = if (isEditing) editDevicePhotos else device.devicePhotoUrls.orEmpty(),
+                        urls = shownDeviceUrls,
                         emptyMessage = "No mobile photos uploaded for this purchase.",
-                        onPhotoTap = { url, title -> zoomedPhoto = url to title }
+                        onPhotoTap = { url, title -> zoomedPhoto = Triple(url, title, shownDeviceUrls) },
+                        onRemovePhoto = if (isEditing && canEditPurchase) { url -> editDevicePhotos = editDevicePhotos - url } else null
                     )
                     if (isEditing && canEditPurchase) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -385,11 +666,14 @@ fun PurchaseAndDeviceDetailDialog(
                         }
                     }
 
+                    val shownKycUrls = (if (isEditing) editKycPhotos else device.kycImageUrls.orEmpty())
+                        .filter { it.isNotBlank() }
                     PhotoGalleryStrip(
                         label = "KYC / ID Proof Photos",
-                        urls = if (isEditing) editKycPhotos else device.kycImageUrls.orEmpty(),
+                        urls = shownKycUrls,
                         emptyMessage = "No KYC ID proof photos uploaded.",
-                        onPhotoTap = { url, title -> zoomedPhoto = url to title }
+                        onPhotoTap = { url, title -> zoomedPhoto = Triple(url, title, shownKycUrls) },
+                        onRemovePhoto = if (isEditing && canEditPurchase) { url -> editKycPhotos = editKycPhotos - url } else null
                     )
                     if (isEditing && canEditPurchase) {
                         OutlinedButton(onClick = { launchCamera("kyc") }, modifier = Modifier.fillMaxWidth()) {
@@ -399,11 +683,12 @@ fun PurchaseAndDeviceDetailDialog(
                         }
                     }
                     if (device.sellerSignatureUrl.isNotBlank()) {
+                        val sigUrls = listOf(device.sellerSignatureUrl)
                         PhotoGalleryStrip(
                             label = "Digital Signature",
-                            urls = listOf(device.sellerSignatureUrl),
+                            urls = sigUrls,
                             emptyMessage = "",
-                            onPhotoTap = { url, title -> zoomedPhoto = url to title }
+                            onPhotoTap = { url, title -> zoomedPhoto = Triple(url, title, sigUrls) }
                         )
                     }
 

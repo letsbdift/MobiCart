@@ -149,19 +149,35 @@ fun ReportsScreen(
             )
         }
 
-        // Daily & Monthly Profit Report
+        // Daily & Monthly Profit Report + Cumulative Margin
+        val netMarginPct = if (metrics.monthlySales > 0.0) (metrics.monthlyProfit / metrics.monthlySales) * 100.0 else 0.0
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Monthly Profit & Sales Summary", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Profitability & Margin Report", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         Text("Monthly Sales", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                         Text(Formatters.currency(metrics.monthlySales), fontWeight = FontWeight.Bold)
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("Monthly Profit", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                        Text("Monthly Profit (${String.format("%.1f", netMarginPct)}%)", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                         PinProtectedAmount(
                             amount = metrics.monthlyProfit,
+                            isUnlocked = isPinUnlocked,
+                            onRequestUnlock = { onRequestPin {} }
+                        )
+                    }
+                }
+                HorizontalDivider()
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column {
+                        Text("Cumulative All-Time Sales", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                        Text(Formatters.currency(metrics.cumulativeSales), fontWeight = FontWeight.SemiBold)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("Cumulative Profit (${String.format("%.1f", metrics.cumulativeMarginPercent)}%)", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                        PinProtectedAmount(
+                            amount = metrics.cumulativeProfit,
                             isUnlocked = isPinUnlocked,
                             onRequestUnlock = { onRequestPin {} }
                         )

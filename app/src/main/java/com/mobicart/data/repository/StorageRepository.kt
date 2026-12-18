@@ -2,9 +2,12 @@ package com.mobicart.data.repository
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
 import com.mobicart.BuildConfig
 import com.mobicart.util.AppLogger
+import com.mobicart.util.ImageCompressor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -54,13 +57,19 @@ open class StorageRepository @Inject constructor(
         return@withContext try {
             val storageRef = FirebaseStorage.getInstance().reference
                 .child("mobicart/$safeFolder/$fileName")
-            storageRef.putBytes(bytes).await()
+            val metadata = StorageMetadata.Builder()
+                .setContentType("image/jpeg")
+                .build()
+            storageRef.putBytes(bytes, metadata).await()
             val url = storageRef.downloadUrl.await().toString()
             Result.success(url)
         } catch (e: Throwable) {
-            // Graceful fallback to compressed local file URI if Firebase Storage is offline or unconfigured
-            AppLogger.w(TAG, "Firebase Storage unavailable (${e.message}); using local compressed file", e)
-            Result.success(localUriString)
+            // Fall back to a compact Base64 JPEG data URI in Prod so photos still render across
+            // both Android and Web even when Firebase Storage upload is offline/blocked.
+            AppLogger.w(TAG, "Firebase Storage unavailable (${e.message}); falling back to inline data URI", e)
+            val compactBytes = ImageCompressor.compressBytesToTarget(bytes, 55 * 1024)
+            val dataUri = "data:image/jpeg;base64,${Base64.encodeToString(compactBytes, Base64.NO_WRAP)}"
+            Result.success(dataUri)
         }
     }
 }

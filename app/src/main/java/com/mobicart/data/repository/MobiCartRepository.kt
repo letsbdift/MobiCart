@@ -225,9 +225,14 @@ class MobiCartRepository @Inject constructor(
             return Result.failure(IllegalStateException("Duplicate IMEI! ${dup.displayTitle()} is already in ${dup.status}."))
         }
 
-        val deviceResult = genericRepo.addDocument(Collections.DEVICES, device)
+        val sanitizedDevice = device.copy(
+            devicePhotoUrls = device.devicePhotoUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
+            kycImageUrls = device.kycImageUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
+            sellerSignatureUrl = device.sellerSignatureUrl.trim()
+        )
+        val deviceResult = genericRepo.addDocument(Collections.DEVICES, sanitizedDevice)
         val deviceId = deviceResult.getOrElse { return Result.failure(it) }
-        val savedDevice = device.copy(id = deviceId)
+        val savedDevice = sanitizedDevice.copy(id = deviceId)
 
         saveTacSpecIfNeeded(savedDevice)
 
@@ -261,7 +266,7 @@ class MobiCartRepository @Inject constructor(
                 LedgerEntry(
                     branchId = savedDevice.branchId,
                     partyType = "CustomerBuyDue",
-                    partyId = savedDevice.customerPhone,
+                    partyId = savedDevice.customerPhone.ifBlank { savedDevice.customerName },
                     partyName = savedDevice.customerName,
                     partyPhone = savedDevice.customerPhone,
                     entryType = "Credit",
@@ -330,10 +335,14 @@ class MobiCartRepository @Inject constructor(
         }
         if (devices.isEmpty()) return Result.failure(IllegalArgumentException("No devices in dealer batch"))
         val totalBatchCost = devices.sumOf { it.buyPrice }
-        val dueAmount = (totalBatchCost - paidNow).coerceAtLeast(0.0)
+        val clampedPaid = paidNow.coerceIn(0.0, totalBatchCost)
+        val dueAmount = (totalBatchCost - clampedPaid).coerceAtLeast(0.0)
+        val cashOutflow = if (paymentMode == PaymentMode.CASH) clampedPaid else 0.0
+        val upiOutflow = if (paymentMode == PaymentMode.UPI) clampedPaid else 0.0
         val batchNo = "B2B-${branchId.takeLast(4).uppercase()}-${(100..999).random()}"
 
         devices.forEach { d ->
+            val ratio = if (totalBatchCost > 0.0) d.buyPrice / totalBatchCost else 1.0 / devices.size
             val prepared = d.copy(
                 branchId = branchId,
                 sourceType = "Dealer",
@@ -342,7 +351,14 @@ class MobiCartRepository @Inject constructor(
                 kycComplete = true,
                 purchasedAt = transactionDate,
                 paymentMode = paymentMode,
-                paymentStatus = if (dueAmount <= 0) PaymentStatus.PAID else PaymentStatus.PARTIAL
+                paymentStatus = when {
+                    dueAmount <= 0.0 -> PaymentStatus.PAID
+                    clampedPaid <= 0.0 -> PaymentStatus.DUE
+                    else -> PaymentStatus.PARTIAL
+                },
+                paidAmount = clampedPaid * ratio,
+                cashPaid = cashOutflow * ratio,
+                upiPaid = upiOutflow * ratio
             )
             genericRepo.addDocument(Collections.DEVICES, prepared)
             saveTacSpecIfNeeded(prepared)
@@ -358,13 +374,15 @@ class MobiCartRepository @Inject constructor(
             partyName = dealer.shopName,
             partyPhone = dealer.phone,
             amount = totalBatchCost,
-            paidAmount = paidNow,
+            paidAmount = clampedPaid,
+            cashAmount = cashOutflow,
+            upiAmount = upiOutflow,
             dueAmount = dueAmount,
             dueDate = dueDate,
             paymentMode = paymentMode,
             paymentStatus = when {
                 dueAmount <= 0.0 -> PaymentStatus.PAID
-                paidNow <= 0.0 -> PaymentStatus.DUE
+                clampedPaid <= 0.0 -> PaymentStatus.DUE
                 else -> PaymentStatus.PARTIAL
             },
             itemCount = devices.size,
@@ -378,34 +396,36 @@ class MobiCartRepository @Inject constructor(
             dealer.id,
             dealer.copy(
                 totalPurchased = dealer.totalPurchased + totalBatchCost,
-                totalPaid = dealer.totalPaid + paidNow,
+                totalPaid = dealer.totalPaid + clampedPaid,
                 currentBalance = newBalance
             )
         )
 
-        genericRepo.addDocument(
-            Collections.LEDGER_ENTRIES,
-            LedgerEntry(
-                branchId = branchId,
-                partyType = "Dealer",
-                partyId = dealer.id,
-                partyName = dealer.shopName,
-                partyPhone = dealer.phone,
-                entryType = "Credit",
-                amount = totalBatchCost,
-                originalAmount = totalBatchCost,
-                paidTowardDue = paidNow,
-                balanceAfter = dealer.currentBalance + totalBatchCost,
-                paymentMode = paymentMode,
-                referenceId = txnId,
-                dueDate = dueDate,
-                settled = dueAmount <= 0.0,
-                timestamp = transactionDate,
-                description = "Bulk Purchase $batchNo (${devices.size} phones)"
+        if (dueAmount > 0.0) {
+            genericRepo.addDocument(
+                Collections.LEDGER_ENTRIES,
+                LedgerEntry(
+                    branchId = branchId,
+                    partyType = "Dealer",
+                    partyId = dealer.id,
+                    partyName = dealer.shopName,
+                    partyPhone = dealer.phone,
+                    entryType = "Credit",
+                    amount = dueAmount,
+                    originalAmount = dueAmount,
+                    paidTowardDue = clampedPaid,
+                    balanceAfter = newBalance,
+                    paymentMode = paymentMode,
+                    referenceId = txnId,
+                    dueDate = dueDate,
+                    settled = false,
+                    timestamp = transactionDate,
+                    description = "Bulk Purchase $batchNo (${devices.size} phones • Bal payable)"
+                )
             )
-        )
+        }
 
-        if (paidNow > 0.0) {
+        if (clampedPaid > 0.0) {
             genericRepo.addDocument(
                 Collections.LEDGER_ENTRIES,
                 LedgerEntry(
@@ -415,13 +435,13 @@ class MobiCartRepository @Inject constructor(
                     partyName = dealer.shopName,
                     partyPhone = dealer.phone,
                     entryType = "Debit",
-                    amount = paidNow,
+                    amount = clampedPaid,
                     balanceAfter = newBalance,
                     paymentMode = paymentMode,
                     referenceId = txnId,
                     settled = true,
                     timestamp = transactionDate,
-                    description = "Payment against $batchNo"
+                    description = "Upfront payment against $batchNo"
                 )
             )
         }
@@ -532,7 +552,7 @@ class MobiCartRepository @Inject constructor(
                 LedgerEntry(
                     branchId = device.branchId,
                     partyType = "Customer",
-                    partyId = customerPhone.ifBlank { customerName },
+                    partyId = soldToDealerId.ifBlank { customerPhone.ifBlank { customerName } },
                     partyName = customerName,
                     partyPhone = customerPhone,
                     entryType = "Credit",
@@ -546,6 +566,155 @@ class MobiCartRepository @Inject constructor(
                     settled = false,
                     timestamp = sellingDate,
                     description = "Balance receivable on ${device.displayTitle()} ($invoiceNo)"
+                )
+            )
+        }
+
+        return Result.success(txn.copy(id = txnId))
+    }
+
+    suspend fun sellDealerLot(
+        lotItems: List<Pair<PhoneDevice, Double>>,
+        dealerName: String,
+        dealerPhone: String,
+        discount: Double,
+        paidAmount: Double,
+        cashAmount: Double,
+        upiAmount: Double,
+        paymentMode: String,
+        dueDate: Long,
+        warrantyDays: Int,
+        gstNumber: String,
+        enforceMinPriceForSeller: Boolean,
+        sellingDate: Long = System.currentTimeMillis(),
+        soldToDealerId: String = "",
+        actor: StaffUser? = null,
+        actorRole: RoleDefinition? = null
+    ): Result<Transaction> {
+        if (lotItems.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Select at least one phone for Dealer B2B Lot sale."))
+        }
+        if (actor != null) {
+            lotItems.map { it.first.branchId }.distinct().forEach { bId ->
+                authorizeModule(actor, actorRole, AppModuleKey.SELL_PHONE, PermissionAction.CREATE, bId)
+                    .onFailure { return Result.failure(it) }
+            }
+        }
+        val soldAlready = lotItems.firstOrNull { it.first.status == DeviceStatus.SOLD }
+        if (soldAlready != null) {
+            return Result.failure(IllegalStateException("Device ${soldAlready.first.displayTitle()} (${soldAlready.first.imei}) is already marked as Sold."))
+        }
+        val invalidPrice = lotItems.firstOrNull { it.second <= 0.0 }
+        if (invalidPrice != null) {
+            return Result.failure(IllegalArgumentException("Enter a valid selling price for ${invalidPrice.first.displayTitle()}."))
+        }
+
+        val grossTotal = lotItems.sumOf { it.second }
+        val effectiveDiscount = discount.coerceIn(0.0, grossTotal)
+        lotItems.forEach { (device, unitPrice) ->
+            val ratio = if (grossTotal > 0.0) unitPrice / grossTotal else 0.0
+            val unitNet = (unitPrice - effectiveDiscount * ratio).coerceAtLeast(0.0)
+            if (enforceMinPriceForSeller && device.minSellingPrice > 0.0 && unitNet < device.minSellingPrice) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "${device.displayTitle()} net price ₹${unitNet.toLong()} is below Admin Minimum Price (₹${device.minSellingPrice.toLong()})"
+                    )
+                )
+            }
+        }
+
+        val netSelling = (grossTotal - effectiveDiscount).coerceAtLeast(0.0)
+        val clampedPaid = paidAmount.coerceIn(0.0, netSelling)
+        val dueAmount = (netSelling - clampedPaid).coerceAtLeast(0.0)
+        val totalCostBasis = lotItems.sumOf { it.first.totalCost() }
+        val netProfit = netSelling - totalCostBasis
+        val payStatus = when {
+            dueAmount <= 0.0 -> PaymentStatus.PAID
+            clampedPaid <= 0.0 -> PaymentStatus.DUE
+            else -> PaymentStatus.PARTIAL
+        }
+
+        lotItems.forEach { (device, unitPrice) ->
+            val ratio = if (grossTotal > 0.0) unitPrice / grossTotal else 1.0 / lotItems.size
+            val unitDiscount = effectiveDiscount * ratio
+            val unitPaid = clampedPaid * ratio
+            val unitCash = cashAmount * ratio
+            val unitUpi = upiAmount * ratio
+            val updatedDevice = device.copy(
+                status = DeviceStatus.SOLD,
+                readyToSell = false,
+                soldPrice = unitPrice,
+                discount = unitDiscount,
+                warrantyDays = warrantyDays,
+                soldToCustomerName = dealerName,
+                soldToCustomerPhone = dealerPhone,
+                saleChannel = "Dealer",
+                soldToDealerId = soldToDealerId,
+                inventoryTags = (device.inventoryTags + "Dealer Liquidation").distinct(),
+                paymentMode = paymentMode,
+                paymentStatus = payStatus,
+                paidAmount = unitPaid,
+                cashPaid = unitCash,
+                upiPaid = unitUpi,
+                soldAt = sellingDate
+            )
+            genericRepo.updateDocument(Collections.DEVICES, device.id, updatedDevice)
+        }
+
+        val primaryBranch = lotItems.first().first.branchId
+        val invoiceNo = "B2B-INV-${primaryBranch.takeLast(4).uppercase()}-${(1000..9999).random()}"
+        val lotImeis = lotItems.joinToString(",") { it.first.imei.ifBlank { it.first.id } }
+        val txn = Transaction(
+            branchId = primaryBranch,
+            type = TransactionType.PHONE_SALE,
+            invoiceNumber = invoiceNo,
+            deviceId = lotItems.first().first.id,
+            imei = lotImeis,
+            itemTitle = "${dealerName.ifBlank { "Dealer" }} B2B Lot (${lotItems.size} Units)",
+            partyId = soldToDealerId.ifBlank { dealerPhone },
+            partyName = dealerName,
+            partyPhone = dealerPhone,
+            amount = netSelling,
+            discount = effectiveDiscount,
+            costBasis = totalCostBasis,
+            profit = netProfit,
+            paidAmount = clampedPaid,
+            cashAmount = cashAmount,
+            upiAmount = upiAmount,
+            dueAmount = dueAmount,
+            dueDate = dueDate,
+            warrantyDays = warrantyDays,
+            gstNumber = gstNumber,
+            paymentMode = paymentMode,
+            paymentStatus = payStatus,
+            itemCount = lotItems.size,
+            timestamp = sellingDate,
+            notes = lotItems.joinToString(" | ") { (dev, price) ->
+                "${dev.displayTitle()} (${dev.imei}): ₹${price.toLong()}"
+            }
+        )
+        val txnId = genericRepo.addDocument(Collections.TRANSACTIONS, txn).getOrDefault("")
+
+        if (dueAmount > 0.0) {
+            genericRepo.addDocument(
+                Collections.LEDGER_ENTRIES,
+                LedgerEntry(
+                    branchId = primaryBranch,
+                    partyType = "Customer",
+                    partyId = soldToDealerId.ifBlank { dealerPhone.ifBlank { dealerName } },
+                    partyName = dealerName,
+                    partyPhone = dealerPhone,
+                    entryType = "Credit",
+                    amount = dueAmount,
+                    originalAmount = dueAmount,
+                    balanceAfter = dueAmount,
+                    paymentMode = paymentMode,
+                    referenceId = txnId,
+                    imei = lotImeis,
+                    dueDate = dueDate,
+                    settled = false,
+                    timestamp = sellingDate,
+                    description = "B2B lot balance receivable (${lotItems.size} units • $invoiceNo)"
                 )
             )
         }
@@ -579,7 +748,12 @@ class MobiCartRepository @Inject constructor(
                 return Result.failure(invAuth.exceptionOrNull() ?: SecurityException("Edit permission required."))
             }
         }
-        genericRepo.updateDocument(Collections.DEVICES, device.id, device)
+        val sanitizedDevice = device.copy(
+            devicePhotoUrls = device.devicePhotoUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
+            kycImageUrls = device.kycImageUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
+            sellerSignatureUrl = device.sellerSignatureUrl.trim()
+        )
+        genericRepo.updateDocument(Collections.DEVICES, sanitizedDevice.id, sanitizedDevice)
             .onFailure { return Result.failure(it) }
 
         if (linkedPurchaseTxn != null && linkedPurchaseTxn.id.isNotBlank() && device.status != DeviceStatus.SOLD) {

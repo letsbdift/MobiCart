@@ -29,6 +29,7 @@ data class DashboardMetrics(
     val todayProfit: Double = 0.0,
     val todaySales: Double = 0.0,
     val todayPurchases: Double = 0.0,
+    val todayPurchaseCount: Int = 0,
     val todaySoldCount: Int = 0,
     val todayCashCollection: Double = 0.0,
     val todayUpiCollection: Double = 0.0,
@@ -36,16 +37,22 @@ data class DashboardMetrics(
     val readyToSellCount: Int = 0,
     val notReadyCount: Int = 0,
     val inRepairCount: Int = 0,
+    val pipelineRepairValue: Double = 0.0,
+    val pipelineRepairCount: Int = 0,
     val inStockOver30DaysCount: Int = 0,
     val soldStockCount: Int = 0,
     val stockValuation: Double = 0.0,
     val lastSyncedAt: Long = System.currentTimeMillis(),
     val monthlyProfit: Double = 0.0,
     val monthlySales: Double = 0.0,
+    val monthlyPurchases: Double = 0.0,
     val monthlySoldCount: Int = 0,
     val monthlyPurchaseCount: Int = 0,
     val monthlyCashCollection: Double = 0.0,
     val monthlyUpiCollection: Double = 0.0,
+    val cumulativeSales: Double = 0.0,
+    val cumulativeProfit: Double = 0.0,
+    val cumulativeMarginPercent: Double = 0.0,
     val simCommissionMonth: Double = 0.0,
     val simSalesTotalMonth: Double = 0.0,
     val receivableDues: Double = 0.0,
@@ -174,6 +181,8 @@ class MobiCartViewModel @Inject constructor(
 
     private val _aiResponse = MutableStateFlow<String?>(null)
     val aiResponse: StateFlow<String?> = _aiResponse.asStateFlow()
+    private val _aiError = MutableStateFlow<String?>(null)
+    val aiError: StateFlow<String?> = _aiError.asStateFlow()
     private val _isAiLoading = MutableStateFlow(false)
     val isAiLoading: StateFlow<Boolean> = _isAiLoading.asStateFlow()
 
@@ -571,33 +580,54 @@ class MobiCartViewModel @Inject constructor(
         val activeStock = devList.filter { it.status != DeviceStatus.SOLD }
         val ready = devList.filter { it.status == DeviceStatus.IN_STOCK && (it.readyToSell || it.diagnosticPassed) }
         val repair = devList.filter { it.status == DeviceStatus.IN_REPAIR }
+        // Pipeline value = physical stock undergoing repair/refurb or awaiting parts (not ready for sale),
+        // completely separate from customer/dealer pending receivables.
+        val repairPipelineDevices = activeStock.filter {
+            it.status == DeviceStatus.IN_REPAIR || (!it.readyToSell && !it.diagnosticPassed)
+        }
         val aging30Plus = activeStock.count { it.purchasedAt > 0L && it.purchasedAt <= thirtyDaysAgo }
         val sold = devList.filter { it.status == DeviceStatus.SOLD }
 
-        val receivables = ledList.filter { !it.settled && it.partyType == "Customer" }.sumOf { it.amount }
-        val payables = ledList.filter { !it.settled && it.partyType != "Customer" && it.entryType == "Credit" }.sumOf { it.amount }
+        val allSalesTxns = txnList.filter { it.type == TransactionType.PHONE_SALE }
+        val cumulativeSalesVal = allSalesTxns.sumOf { it.amount } + simList.sumOf { it.saleAmount }
+        val cumulativeProfitVal = allSalesTxns.sumOf { it.profit } + simList.sumOf { it.commission }
+        val cumulativeMarginPct = if (cumulativeSalesVal > 0.0) (cumulativeProfitVal / cumulativeSalesVal) * 100.0 else 0.0
+
+        val receivables = ledList.filter {
+            !it.settled && it.amount > 0.0 && it.partyType == "Customer" && it.entryType == "Credit"
+        }.sumOf { it.amount }
+        val payables = ledList.filter {
+            !it.settled && it.partyType != "Customer" && it.entryType == "Credit"
+        }.sumOf { it.amount }
 
         DashboardMetrics(
             todayProfit = todaySalesTxns.sumOf { it.profit } + todaySims.sumOf { it.commission },
             todaySales = todaySalesTxns.sumOf { it.amount } + todaySims.sumOf { it.saleAmount },
             todayPurchases = todayBuyTxns.sumOf { it.amount },
-            todaySoldCount = todaySalesTxns.size,
+            todayPurchaseCount = todayBuyTxns.sumOf { it.itemCount.coerceAtLeast(1) },
+            todaySoldCount = todaySalesTxns.sumOf { it.itemCount.coerceAtLeast(1) },
             todayCashCollection = todaySalesTxns.sumOf(::cashOf) + todaySims.filter { it.paymentMode == PaymentMode.CASH }.sumOf { it.saleAmount },
             todayUpiCollection = todaySalesTxns.sumOf(::upiOf) + todaySims.filter { it.paymentMode == PaymentMode.UPI }.sumOf { it.saleAmount },
             currentStockCount = activeStock.size,
             readyToSellCount = ready.size,
             notReadyCount = (activeStock.size - ready.size).coerceAtLeast(0),
             inRepairCount = repair.size,
+            pipelineRepairValue = repairPipelineDevices.sumOf { it.totalCost() },
+            pipelineRepairCount = repairPipelineDevices.size,
             inStockOver30DaysCount = aging30Plus,
             soldStockCount = sold.size,
             stockValuation = activeStock.sumOf { it.totalCost() },
             lastSyncedAt = now,
             monthlyProfit = monthSalesTxns.sumOf { it.profit } + monthSims.sumOf { it.commission },
             monthlySales = monthSalesTxns.sumOf { it.amount } + monthSims.sumOf { it.saleAmount },
-            monthlySoldCount = monthSalesTxns.size,
+            monthlyPurchases = monthBuyTxns.sumOf { it.amount },
+            monthlySoldCount = monthSalesTxns.sumOf { it.itemCount.coerceAtLeast(1) },
             monthlyPurchaseCount = monthBuyTxns.sumOf { it.itemCount.coerceAtLeast(1) },
             monthlyCashCollection = monthSalesTxns.sumOf(::cashOf) + monthSims.filter { it.paymentMode == PaymentMode.CASH }.sumOf { it.saleAmount },
             monthlyUpiCollection = monthSalesTxns.sumOf(::upiOf) + monthSims.filter { it.paymentMode == PaymentMode.UPI }.sumOf { it.saleAmount },
+            cumulativeSales = cumulativeSalesVal,
+            cumulativeProfit = cumulativeProfitVal,
+            cumulativeMarginPercent = cumulativeMarginPct,
             simCommissionMonth = monthSims.sumOf { it.commission },
             simSalesTotalMonth = monthSims.sumOf { it.saleAmount },
             receivableDues = receivables,
@@ -934,6 +964,90 @@ class MobiCartViewModel @Inject constructor(
                 onSold(txn)
             }.onFailure {
                 showMessage(it.message ?: "Sale failed")
+            }
+        }
+    }
+
+    fun sellDealerLot(
+        lotItems: List<Pair<PhoneDevice, Double>>,
+        dealerName: String,
+        dealerPhone: String,
+        discount: Double,
+        paidAmount: Double,
+        cashAmount: Double,
+        upiAmount: Double,
+        paymentMode: String,
+        dueDays: Int,
+        warrantyDays: Int,
+        gstNumber: String,
+        sellingDate: Long = System.currentTimeMillis(),
+        soldToDealerId: String = "",
+        followUpAt: Long? = null,
+        reminders: List<BuySellReminderDraft> = emptyList(),
+        onSold: (Transaction) -> Unit
+    ) {
+        viewModelScope.launch {
+            val dueDate = sellingDate + dueDays * 86_400_000L
+            val res = repo.sellDealerLot(
+                lotItems = lotItems,
+                dealerName = dealerName,
+                dealerPhone = dealerPhone,
+                discount = discount,
+                paidAmount = paidAmount,
+                cashAmount = cashAmount,
+                upiAmount = upiAmount,
+                paymentMode = paymentMode,
+                dueDate = dueDate,
+                warrantyDays = warrantyDays,
+                gstNumber = gstNumber,
+                enforceMinPriceForSeller = isSellerRole.value,
+                sellingDate = sellingDate,
+                soldToDealerId = soldToDealerId,
+                actor = currentUser.value,
+                actorRole = activeRole.value
+            )
+            res.onSuccess { txn ->
+                val primaryDevice = lotItems.first().first
+                val drafts = buildList {
+                    addAll(reminders)
+                    if (followUpAt != null) {
+                        add(
+                            BuySellReminderDraft(
+                                category = ReminderCategory.FOLLOW_UP,
+                                scheduledAt = followUpAt,
+                                notes = "B2B Lot Invoice ${txn.invoiceNumber} (${lotItems.size} units) follow-up"
+                            )
+                        )
+                    }
+                }
+                drafts.forEach { draft ->
+                    val prefix = when (draft.category) {
+                        ReminderCategory.MISSING_ACCESSORY_HANDOVER -> "Handover Accessories"
+                        ReminderCategory.PARTIAL_PAYMENT -> "Partial Payment Due"
+                        else -> "Dealer Follow-up"
+                    }
+                    repo.saveFollowUp(
+                        FollowUpReminder(
+                            branchId = primaryDevice.branchId,
+                            module = "Sell Phone",
+                            category = draft.category,
+                            title = "$prefix: $dealerName (${lotItems.size} units)",
+                            partyName = dealerName,
+                            partyPhone = dealerPhone,
+                            imei = txn.imei,
+                            referenceId = txn.id,
+                            scheduledAt = draft.scheduledAt,
+                            notes = draft.notes.ifBlank { "B2B Lot Invoice ${txn.invoiceNumber}" },
+                            createdBy = currentUser.value?.name.orEmpty()
+                        ),
+                        currentUser.value,
+                        activeRole.value
+                    )
+                }
+                showMessage("Sold ${lotItems.size} phones in B2B lot (${txn.invoiceNumber})")
+                onSold(txn)
+            }.onFailure {
+                showMessage(it.message ?: "B2B lot sale failed")
             }
         }
     }
@@ -1319,12 +1433,17 @@ class MobiCartViewModel @Inject constructor(
         viewModelScope.launch {
             _isAiLoading.value = true
             _aiResponse.value = null
+            _aiError.value = null
             val prompt = "You are a second-hand mobile phone buyback pricing expert in India (currency INR ₹). " +
-                "Give a concise 3-bullet buyback offer range (Conservative, Fair Offer, Max Ceiling) and resale margin tip for: $modelSummary"
+                "Give a concise 3-bullet buyback valuation estimate (Conservative Offer, Fair Buyback Offer, Max Ceiling) " +
+                "and resale margin guidance for: $modelSummary"
             val res = GeminiModelManager.generateText(appContext, prompt)
             _isAiLoading.value = false
-            _aiResponse.value = res.getOrElse { err ->
-                buildLocalBuybackEstimate(modelSummary, estimatedOffer, typicalRetail, err.message)
+            res.onSuccess { reply ->
+                _aiResponse.value = reply
+            }.onFailure { err ->
+                // Suppress local/fallback baseline prices: expose only live Gemini status
+                _aiError.value = err.message ?: "Unable to fetch Gemini AI valuation right now."
             }
         }
     }
@@ -1382,5 +1501,6 @@ class MobiCartViewModel @Inject constructor(
 
     fun clearAiResponse() {
         _aiResponse.value = null
+        _aiError.value = null
     }
 }

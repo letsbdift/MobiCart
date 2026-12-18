@@ -94,4 +94,24 @@ object ImageCompressor {
         }
         return baos.toByteArray()
     }
+
+    /**
+     * Re-compresses an encoded image ByteArray down to fit within [maxBytes]
+     * (used as an inline Firestore data-URI fallback when cloud storage is offline).
+     */
+    fun compressBytesToTarget(bytes: ByteArray, maxBytes: Int = 55 * 1024): ByteArray {
+        if (bytes.size <= maxBytes) return bytes
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
+        val (tw, th) = computeTargetDimensions(decoded.width, decoded.height, maxDimension = 720)
+        val scaled = if (decoded.width != tw || decoded.height != th) {
+            Bitmap.createScaledBitmap(decoded, tw, th, true).also {
+                if (it != decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        val out = compressBitmapToTarget(scaled, maxBytes)
+        scaled.recycle()
+        return out
+    }
 }

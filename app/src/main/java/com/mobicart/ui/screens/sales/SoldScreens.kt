@@ -55,7 +55,8 @@ fun buildSoldPhoneRecords(
     return soldDevices.map { dev ->
         val matchedSaleTxn = transactions.firstOrNull { txn ->
             txn.type == TransactionType.PHONE_SALE &&
-                (txn.deviceId == dev.id || (dev.imei.isNotBlank() && txn.imei == dev.imei))
+                (txn.deviceId == dev.id ||
+                    (dev.imei.isNotBlank() && txn.imei.split(",").any { it.trim() == dev.imei }))
         } ?: Transaction(
             id = "synth-${dev.id}",
             branchId = dev.branchId,
@@ -87,7 +88,9 @@ fun buildSoldPhoneRecords(
 
         val relatedLedgers = ledgerEntries.filter { entry ->
             (entry.referenceId.isNotBlank() && entry.referenceId == matchedSaleTxn.id) ||
-                (dev.imei.isNotBlank() && entry.imei == dev.imei && entry.partyType == "Customer")
+                (dev.imei.isNotBlank() &&
+                    entry.imei.split(",").any { it.trim() == dev.imei } &&
+                    entry.partyType == "Customer")
         }
 
         val openCustomerDues = relatedLedgers.filter { it.entryType == "Credit" && !it.settled }
@@ -329,9 +332,9 @@ fun SoldDeviceDetailDialog(
     val canSeePurchaseCost = !isSeller && (activeRole.allowsFinancial(FinancialFieldPermission.PURCHASE_AMOUNT) || isPinUnlocked)
     val canSeeProfit = !isSeller && (activeRole.allowsFinancial(FinancialFieldPermission.PROFIT_MARGIN) || isPinUnlocked)
 
-    var zoomedPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
-    zoomedPhoto?.let { (url, title) ->
-        FullScreenPhotoDialog(url = url, title = title, onDismiss = { zoomedPhoto = null })
+    var zoomedPhoto by remember { mutableStateOf<Triple<String, String, List<String>>?>(null) }
+    zoomedPhoto?.let { (url, title, urls) ->
+        FullScreenPhotoDialog(url = url, title = title, galleryUrls = urls, onDismiss = { zoomedPhoto = null })
     }
 
     Dialog(
@@ -392,25 +395,28 @@ fun SoldDeviceDetailDialog(
                         }
                     }
 
-                    // Photographs (Device, KYC, Signature)
+                    // Photographs (Device, KYC, Signature) - strictly read-only viewing + zoom lightbox
+                    val deviceUrls = dev.devicePhotoUrls.orEmpty().filter { it.isNotBlank() }
+                    val kycUrls = dev.kycImageUrls.orEmpty().filter { it.isNotBlank() }
                     PhotoGalleryStrip(
                         label = "Mobile Photographs",
-                        urls = dev.devicePhotoUrls.orEmpty(),
+                        urls = deviceUrls,
                         emptyMessage = "No mobile photos archived.",
-                        onPhotoTap = { url, title -> zoomedPhoto = url to title }
+                        onPhotoTap = { url, title -> zoomedPhoto = Triple(url, title, deviceUrls) }
                     )
                     PhotoGalleryStrip(
                         label = "KYC / ID Proof Photos",
-                        urls = dev.kycImageUrls.orEmpty(),
+                        urls = kycUrls,
                         emptyMessage = "No KYC ID proof photos archived.",
-                        onPhotoTap = { url, title -> zoomedPhoto = url to title }
+                        onPhotoTap = { url, title -> zoomedPhoto = Triple(url, title, kycUrls) }
                     )
                     if (dev.sellerSignatureUrl.isNotBlank()) {
+                        val sigUrls = listOf(dev.sellerSignatureUrl)
                         PhotoGalleryStrip(
                             label = "Digital Signature",
-                            urls = listOf(dev.sellerSignatureUrl),
+                            urls = sigUrls,
                             emptyMessage = "",
-                            onPhotoTap = { url, title -> zoomedPhoto = url to title }
+                            onPhotoTap = { url, title -> zoomedPhoto = Triple(url, title, sigUrls) }
                         )
                     }
 

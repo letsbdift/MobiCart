@@ -29,8 +29,10 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.mobicart.data.model.*
 import com.mobicart.ui.components.DropdownField
+import com.mobicart.ui.components.FullScreenPhotoDialog
 import com.mobicart.ui.components.ImeiScannerDialog
 import com.mobicart.ui.components.PdfPreviewDialog
+import com.mobicart.ui.components.PhotoGalleryStrip
 import com.mobicart.ui.components.ReusableDateField
 import com.mobicart.ui.components.ReusableDateTimeField
 import com.mobicart.ui.components.SignaturePadDialog
@@ -85,6 +87,7 @@ fun BuyPhoneScreen(
     var paidAmountText by remember { mutableStateOf("") }
     var cashSplitText by remember { mutableStateOf("") }
     var upiSplitText by remember { mutableStateOf("") }
+    var partialOutflowMode by remember { mutableStateOf(PaymentMode.CASH) }
 
     var runDiagPassed by remember { mutableStateOf(true) }
     var batteryHealth by remember { mutableStateOf("90") }
@@ -444,20 +447,35 @@ fun BuyPhoneScreen(
                     Text(if (signatureUrl.isBlank()) "Capture Seller Digital Signature" else "Signature Captured ✓ (Tap to Re-sign)")
                 }
 
-                val thumbs = (devicePhotoUrls + kycPhotoUrls + listOfNotNull(signatureUrl.takeIf { it.isNotBlank() }))
-                if (thumbs.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(thumbs) { url ->
-                            AsyncImage(
-                                model = url,
-                                contentDescription = "Captured photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                        }
-                    }
+                var previewPhoto by remember { mutableStateOf<Triple<String, String, List<String>>?>(null) }
+                previewPhoto?.let { (url, title, urls) ->
+                    FullScreenPhotoDialog(url = url, title = title, galleryUrls = urls, onDismiss = { previewPhoto = null })
+                }
+                if (devicePhotoUrls.isNotEmpty()) {
+                    PhotoGalleryStrip(
+                        label = "Captured Mobile Photos",
+                        urls = devicePhotoUrls,
+                        emptyMessage = "",
+                        onPhotoTap = { url, title -> previewPhoto = Triple(url, title, devicePhotoUrls) },
+                        onRemovePhoto = { url -> devicePhotoUrls = devicePhotoUrls - url }
+                    )
+                }
+                if (kycPhotoUrls.isNotEmpty()) {
+                    PhotoGalleryStrip(
+                        label = "Captured KYC Photos",
+                        urls = kycPhotoUrls,
+                        emptyMessage = "",
+                        onPhotoTap = { url, title -> previewPhoto = Triple(url, title, kycPhotoUrls) },
+                        onRemovePhoto = { url -> kycPhotoUrls = kycPhotoUrls - url }
+                    )
+                }
+                if (signatureUrl.isNotBlank()) {
+                    PhotoGalleryStrip(
+                        label = "Captured Digital Signature",
+                        urls = listOf(signatureUrl),
+                        emptyMessage = "",
+                        onPhotoTap = { url, title -> previewPhoto = Triple(url, title, listOf(signatureUrl)) }
+                    )
                 }
             }
         }
@@ -552,31 +570,50 @@ fun BuyPhoneScreen(
                         OutlinedTextField(
                             value = cashSplitText,
                             onValueChange = { cashSplitText = it.filter { c -> c.isDigit() || c == '.' } },
-                            label = { Text("Cash (₹)") },
+                            label = { Text("Cash Outflow (₹)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
                             value = upiSplitText,
                             onValueChange = { upiSplitText = it.filter { c -> c.isDigit() || c == '.' } },
-                            label = { Text("UPI (₹)") },
+                            label = { Text("UPI Outflow (₹)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
-                } else if (paymentStatus == PaymentStatus.PARTIAL) {
+                } else if (paymentStatus == PaymentStatus.PARTIAL || paymentMode == PaymentMode.DUE) {
                     OutlinedTextField(
                         value = paidAmountText,
                         onValueChange = { paidAmountText = it.filter { c -> c.isDigit() || c == '.' } },
-                        label = { Text("Paid Now (₹)") },
+                        label = { Text("Upfront Paid Now (₹)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if ((paidAmountText.toDoubleOrNull() ?: 0.0) > 0.0 && paymentMode != PaymentMode.CASH && paymentMode != PaymentMode.UPI) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Paid Via:", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                            listOf(PaymentMode.CASH, PaymentMode.UPI).forEach { mode ->
+                                FilterChip(
+                                    selected = partialOutflowMode == mode,
+                                    onClick = { partialOutflowMode = mode },
+                                    label = { Text(mode) }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = runDiagPassed, onCheckedChange = { runDiagPassed = it })
-                    Text("Ready to Sell Immediately", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Ready to Sell Immediately", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (runDiagPassed) "Routes to: Ready Stock" else "Routes to: Repair Pipeline (Under Repair)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (runDiagPassed) MobiColors.EmeraldSuccess else MobiColors.AmberWarning
+                        )
+                    }
                     OutlinedTextField(
                         value = batteryHealth,
                         onValueChange = { batteryHealth = it.filter { c -> c.isDigit() }.take(3) },
@@ -674,16 +711,29 @@ fun BuyPhoneScreen(
 
     fun performPurchaseSave() {
         val buyPrice = buyPriceText.toDoubleOrNull() ?: 0.0
-        val cashAmt = if (paymentMode == PaymentMode.SPLIT) (cashSplitText.toDoubleOrNull() ?: 0.0)
-        else if (paymentMode == PaymentMode.CASH && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
-        val upiAmt = if (paymentMode == PaymentMode.SPLIT) (upiSplitText.toDoubleOrNull() ?: 0.0)
-        else if (paymentMode == PaymentMode.UPI && paymentStatus == PaymentStatus.PAID) buyPrice else 0.0
-
-        val paidNow = when {
-            paymentMode == PaymentMode.SPLIT -> (cashAmt + upiAmt)
+        val paidNowRaw = when {
+            paymentMode == PaymentMode.SPLIT -> (cashSplitText.toDoubleOrNull() ?: 0.0) + (upiSplitText.toDoubleOrNull() ?: 0.0)
+            paymentStatus == PaymentStatus.PARTIAL || paymentMode == PaymentMode.DUE -> paidAmountText.toDoubleOrNull() ?: 0.0
             paymentStatus == PaymentStatus.PAID -> buyPrice
-            paymentStatus == PaymentStatus.DUE -> 0.0
-            else -> paidAmountText.toDoubleOrNull() ?: 0.0
+            else -> 0.0
+        }
+        val paidNow = paidNowRaw.coerceIn(0.0, buyPrice)
+        val cashAmt = when (paymentMode) {
+            PaymentMode.SPLIT -> (cashSplitText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, paidNow)
+            PaymentMode.CASH -> paidNow
+            PaymentMode.UPI -> 0.0
+            else -> if (partialOutflowMode == PaymentMode.CASH) paidNow else 0.0
+        }
+        val upiAmt = when (paymentMode) {
+            PaymentMode.SPLIT -> (upiSplitText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, paidNow)
+            PaymentMode.UPI -> paidNow
+            PaymentMode.CASH -> 0.0
+            else -> if (partialOutflowMode == PaymentMode.UPI) paidNow else 0.0
+        }
+        val resolvedPayStatus = when {
+            paidNow >= buyPrice - 0.01 -> PaymentStatus.PAID
+            paidNow <= 0.0 -> PaymentStatus.DUE
+            else -> PaymentStatus.PARTIAL
         }
         val targetSell = targetSellText.toDoubleOrNull() ?: (buyPrice * 1.22)
         val device = PhoneDevice(
@@ -717,7 +767,7 @@ fun BuyPhoneScreen(
             minSellingPrice = buybackFloor ?: 0.0,
             warrantyDays = shopConfig.defaultWarrantyDays,
             paymentMode = paymentMode,
-            paymentStatus = paymentStatus,
+            paymentStatus = resolvedPayStatus,
             paidAmount = paidNow,
             cashPaid = cashAmt,
             upiPaid = upiAmt,
