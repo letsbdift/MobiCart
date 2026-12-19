@@ -56,6 +56,7 @@ fun BuyPhoneScreen(
     val buybackOffer by vm.buybackSuggestedOffer.collectAsState()
     val buybackFloor by vm.buybackFloorPrice.collectAsState()
     val buybackQuote by vm.buybackQuoteDraft.collectAsState()
+    val buybackDiag by vm.buybackDiagnosticDraft.collectAsState()
 
     var imei by remember { mutableStateOf(buybackQuote?.imei.orEmpty()) }
     var duplicateWarning by remember { mutableStateOf<String?>(null) }
@@ -89,9 +90,9 @@ fun BuyPhoneScreen(
     var upiSplitText by remember { mutableStateOf("") }
     var partialOutflowMode by remember { mutableStateOf(PaymentMode.CASH) }
 
-    var runDiagPassed by remember { mutableStateOf(true) }
-    var batteryHealth by remember { mutableStateOf("90") }
-    var notes by remember { mutableStateOf("") }
+    var runDiagPassed by remember { mutableStateOf(buybackDiag?.isOverallPassed() ?: true) }
+    var batteryHealth by remember { mutableStateOf((buybackDiag?.batteryHealthPercent ?: 90).toString()) }
+    var notes by remember { mutableStateOf(buybackDiag?.notes.orEmpty()) }
     var selectedTags by remember { mutableStateOf<List<String>>(listOf("Walk-in KYC")) }
 
     var devicePhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -777,8 +778,8 @@ fun BuyPhoneScreen(
             upiPaid = upiAmt,
             purchasedAt = purchaseDate,
             diagnosticPassed = runDiagPassed,
-            diagnosticReport = DiagnosticReport(
-                batteryHealthPercent = batteryHealth.toIntOrNull() ?: 90,
+            diagnosticReport = (buybackDiag ?: DiagnosticReport()).copy(
+                batteryHealthPercent = batteryHealth.toIntOrNull() ?: (buybackDiag?.batteryHealthPercent ?: 90),
                 notes = notes
             ),
             cashifyRateSnapshot = buybackQuote?.cashifyRateAmount,

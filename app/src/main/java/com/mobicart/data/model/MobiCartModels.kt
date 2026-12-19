@@ -18,6 +18,7 @@ object Collections {
     const val USERS = "users"
     const val ROLES = "roles"
     const val FOLLOW_UPS = "follow_ups"
+    const val APP_NOTIFICATIONS = "app_notifications"
     const val CASHIFY_RATES = "cashify_market_rates"
     const val BUYBACK_QUOTES = "buyback_quotes"
 }
@@ -476,6 +477,20 @@ data class FollowUpReminder(
     var notes: String = "",
     var createdBy: String = "",
     var createdAt: Long = System.currentTimeMillis()
+)
+
+@IgnoreExtraProperties
+data class AppNotification(
+    @DocumentId var id: String = "",
+    var branchId: String = "ALL",
+    var title: String = "",
+    var message: String = "",
+    var type: String = "ALERT", // SALE, BUY, REPAIR_DONE, TRANSFER, REMINDER, APPROVAL, BROADCAST
+    var referenceId: String = "",
+    var createdBy: String = "",
+    var createdByUserId: String = "",
+    var createdAt: Long = System.currentTimeMillis(),
+    var readByUserIds: List<String> = emptyList()
 )
 
 data class CustomerSummary(

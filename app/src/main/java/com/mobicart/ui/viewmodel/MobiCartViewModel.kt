@@ -16,6 +16,7 @@ import com.mobicart.util.CashifySyncEngine
 import com.mobicart.util.Formatters
 import com.mobicart.util.GeminiModelManager
 import com.mobicart.util.ImageCompressor
+import com.mobicart.util.NotificationHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
@@ -134,6 +135,10 @@ class MobiCartViewModel @Inject constructor(
     val allFollowUps: StateFlow<List<FollowUpReminder>> = repo.followUpsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allAppNotifications: StateFlow<List<AppNotification>> = repo.appNotificationsFlow
+        .map { it.sortedByDescending { n -> n.createdAt } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val stockTransfers: StateFlow<List<StockTransfer>> = repo.stockTransfersFlow
         .map { it.sortedByDescending { t -> t.timestamp } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -173,6 +178,8 @@ class MobiCartViewModel @Inject constructor(
     val buybackFloorPrice: StateFlow<Double?> = _buybackFloorPrice.asStateFlow()
     private val _buybackQuoteDraft = MutableStateFlow<BuybackQuote?>(null)
     val buybackQuoteDraft: StateFlow<BuybackQuote?> = _buybackQuoteDraft.asStateFlow()
+    private val _buybackDiagnosticDraft = MutableStateFlow<DiagnosticReport?>(null)
+    val buybackDiagnosticDraft: StateFlow<DiagnosticReport?> = _buybackDiagnosticDraft.asStateFlow()
     private val _isSyncingCashify = MutableStateFlow(false)
     val isSyncingCashify: StateFlow<Boolean> = _isSyncingCashify.asStateFlow()
 
@@ -232,6 +239,43 @@ class MobiCartViewModel @Inject constructor(
                     }
                 }
             }
+        }
+        // Dual-channel push notification dispatcher for all users (in-app alerts + OS push tray)
+        viewModelScope.launch {
+            combine(repo.appNotificationsFlow, currentUser) { list, user -> list to user }
+                .collect { (list, user) ->
+                    if (user == null) return@collect
+                    val cutoff = System.currentTimeMillis() - 86_400_000L
+                    list.filter { it.createdAt >= cutoff && !it.readByUserIds.contains(user.id) }
+                        .sortedBy { it.createdAt }
+                        .forEach { n ->
+                            val key = "notif-${n.id.ifBlank { "${n.createdAt}-${n.title.hashCode()}" }}"
+                            NotificationHelper.showPushNotification(
+                                context = appContext,
+                                uniqueKey = key,
+                                title = n.title.ifBlank { "MobiCart Alert" },
+                                body = n.message.ifBlank { "New store activity" }
+                            )
+                        }
+                }
+        }
+        viewModelScope.launch {
+            combine(repo.followUpsFlow, currentUser) { list, user -> list to user }
+                .collect { (list, user) ->
+                    if (user == null) return@collect
+                    val now = System.currentTimeMillis()
+                    val windowEnd = now + 15 * 60_000L
+                    val cutoff = now - 86_400_000L
+                    list.filter { !it.completed && it.scheduledAt in cutoff..windowEnd }
+                        .forEach { rem ->
+                            NotificationHelper.showPushNotification(
+                                context = appContext,
+                                uniqueKey = "rem-${rem.id}-${rem.scheduledAt}",
+                                title = "Reminder: ${rem.title}",
+                                body = rem.notes.ifBlank { "Scheduled follow-up (${branchName(rem.branchId)})" }
+                            )
+                        }
+                }
         }
     }
 
@@ -330,12 +374,14 @@ class MobiCartViewModel @Inject constructor(
         spec: TacSpec?,
         offer: Double?,
         floorPrice: Double? = null,
-        quote: BuybackQuote? = null
+        quote: BuybackQuote? = null,
+        diagnosticReport: DiagnosticReport? = null
     ) {
         _buybackDraft.value = spec
         _buybackSuggestedOffer.value = offer
         _buybackFloorPrice.value = floorPrice
         _buybackQuoteDraft.value = quote
+        _buybackDiagnosticDraft.value = diagnosticReport
     }
 
     fun clearBuybackHandoff() {
@@ -343,6 +389,7 @@ class MobiCartViewModel @Inject constructor(
         _buybackSuggestedOffer.value = null
         _buybackFloorPrice.value = null
         _buybackQuoteDraft.value = null
+        _buybackDiagnosticDraft.value = null
     }
 
     fun refreshCashifyRate(spec: TacSpec, grade: String, baseValue: Double) {
@@ -495,6 +542,16 @@ class MobiCartViewModel @Inject constructor(
     val activeReminderCount: StateFlow<Int> = activeReminders
         .map { it.size }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val appNotifications: StateFlow<List<AppNotification>> = combine(allAppNotifications, selectedBranchId) { list, b ->
+        val filtered = if (b == "ALL") list else list.filter { it.branchId == "ALL" || it.branchId == b || it.branchId.isBlank() }
+        filtered.sortedByDescending { it.createdAt }.take(40)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val unreadAppNotifications: StateFlow<List<AppNotification>> = combine(appNotifications, currentUser) { list, user ->
+        val uid = user?.id.orEmpty()
+        if (uid.isBlank()) list else list.filter { !it.readByUserIds.contains(uid) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val customers: StateFlow<List<CustomerSummary>> = combine(devices, ledgerEntries) { devList, ledList ->
         val map = linkedMapOf<String, CustomerSummary>()
@@ -819,6 +876,13 @@ class MobiCartViewModel @Inject constructor(
                         activeRole.value
                     )
                 }
+                notifyAllUsers(
+                    branchId = targetBranch,
+                    title = "New Purchase: ${prepared.displayTitle()}",
+                    message = "${currentUser.value?.name ?: "Staff"} bought ${prepared.displayTitle()} (${prepared.imei.takeLast(6)}) at ${branchName(targetBranch)}.",
+                    type = "BUY",
+                    referenceId = id
+                )
                 showMessage("Device purchased & added to ${branchName(targetBranch)}")
                 onDone(prepared.copy(id = id))
             }.onFailure {
@@ -873,6 +937,13 @@ class MobiCartViewModel @Inject constructor(
                         activeRole.value
                     )
                 }
+                notifyAllUsers(
+                    branchId = branchId,
+                    title = "Dealer Buy: ${devices.size} Units ($batchNo)",
+                    message = "${dealer.shopName} lot added to ${branchName(branchId)} by ${currentUser.value?.name ?: "Staff"}.",
+                    type = "BUY",
+                    referenceId = batchNo
+                )
                 showMessage("Added ${devices.size} phones ($batchNo) to ${branchName(branchId)}")
                 onDone(batchNo)
             }.onFailure {
@@ -960,6 +1031,13 @@ class MobiCartViewModel @Inject constructor(
                         activeRole.value
                     )
                 }
+                notifyAllUsers(
+                    branchId = device.branchId,
+                    title = "Sold: ${device.displayTitle()}",
+                    message = "Invoice ${txn.invoiceNumber} to $customerName (${branchName(device.branchId)}) by ${currentUser.value?.name ?: "Staff"}.",
+                    type = "SALE",
+                    referenceId = txn.id
+                )
                 showMessage("Sold ${device.displayTitle()} (${txn.invoiceNumber})")
                 onSold(txn)
             }.onFailure {
@@ -1044,6 +1122,13 @@ class MobiCartViewModel @Inject constructor(
                         activeRole.value
                     )
                 }
+                notifyAllUsers(
+                    branchId = primaryDevice.branchId,
+                    title = "Dealer Sell: ${lotItems.size} Units",
+                    message = "B2B lot ${txn.invoiceNumber} to $dealerName (${branchName(primaryDevice.branchId)}).",
+                    type = "SALE",
+                    referenceId = txn.id
+                )
                 showMessage("Sold ${lotItems.size} phones in B2B lot (${txn.invoiceNumber})")
                 onSold(txn)
             }.onFailure {
@@ -1080,6 +1165,13 @@ class MobiCartViewModel @Inject constructor(
                 actor = currentUser.value,
                 actorRole = activeRole.value
             ).onSuccess {
+                notifyAllUsers(
+                    branchId = device.branchId,
+                    title = "Repair Done: ${device.displayTitle()}",
+                    message = "${device.displayTitle()} moved to In Stock${if (markReadyForSale) " & Ready to Sell" else ""} (${branchName(device.branchId)}).",
+                    type = "REPAIR_DONE",
+                    referenceId = device.id
+                )
                 showMessage(
                     if (markReadyForSale) "Moved to In Stock & Ready to Sell"
                     else "Moved to In Stock"
@@ -1117,7 +1209,16 @@ class MobiCartViewModel @Inject constructor(
             val fromName = branchName(device.branchId)
             val by = currentUser.value?.name ?: "Manager"
             repo.transferDeviceBranch(device, fromName, toBranch, by, notes, currentUser.value, activeRole.value)
-                .onSuccess { showMessage("Transferred ${device.model} to ${toBranch.name}") }
+                .onSuccess {
+                    notifyAllUsers(
+                        branchId = "ALL",
+                        title = "Stock Transfer: ${device.displayTitle()}",
+                        message = "Moved from $fromName to ${toBranch.name} by $by.",
+                        type = "TRANSFER",
+                        referenceId = device.id
+                    )
+                    showMessage("Transferred ${device.model} to ${toBranch.name}")
+                }
                 .onFailure { showMessage("Transfer failed: ${it.message}") }
         }
     }
@@ -1251,7 +1352,16 @@ class MobiCartViewModel @Inject constructor(
                 createdBy = reminder.createdBy.ifBlank { currentUser.value?.name.orEmpty() }
             )
             repo.saveFollowUp(prepared, currentUser.value, activeRole.value)
-                .onSuccess {
+                .onSuccess { newId ->
+                    if (reminder.id.isBlank()) {
+                        notifyAllUsers(
+                            branchId = branchId,
+                            title = "Reminder: ${prepared.title}",
+                            message = "${prepared.notes.ifBlank { prepared.module }} • Due ${Formatters.dateTime(prepared.scheduledAt)}",
+                            type = "REMINDER",
+                            referenceId = newId
+                        )
+                    }
                     showMessage(if (reminder.id.isBlank()) "Reminder scheduled" else "Reminder updated")
                     onDone()
                 }
@@ -1523,6 +1633,76 @@ class MobiCartViewModel @Inject constructor(
                         append("\n(Live Gemini note: ${err.message})")
                     }
                 }.trim()
+            }
+        }
+    }
+
+    private fun notifyAllUsers(
+        branchId: String,
+        title: String,
+        message: String,
+        type: String = "ALERT",
+        referenceId: String = ""
+    ) {
+        viewModelScope.launch {
+            val alert = AppNotification(
+                branchId = branchId.ifBlank { "ALL" },
+                title = title,
+                message = message,
+                type = type,
+                referenceId = referenceId,
+                createdBy = currentUser.value?.name ?: "System",
+                createdByUserId = currentUser.value?.id.orEmpty()
+            )
+            repo.publishNotification(alert)
+        }
+    }
+
+    fun broadcastNotificationToAllUsers(title: String, message: String, onDone: () -> Unit = {}) {
+        val cleanTitle = title.trim()
+        val cleanMessage = message.trim()
+        if (cleanTitle.isBlank() || cleanMessage.isBlank()) {
+            showMessage("Enter both title and message to notify all users.")
+            return
+        }
+        viewModelScope.launch {
+            val alert = AppNotification(
+                branchId = "ALL",
+                title = cleanTitle,
+                message = cleanMessage,
+                type = "BROADCAST",
+                createdBy = currentUser.value?.name ?: "Admin",
+                createdByUserId = currentUser.value?.id.orEmpty()
+            )
+            repo.publishNotification(alert)
+                .onSuccess { id ->
+                    NotificationHelper.showPushNotification(
+                        context = appContext,
+                        uniqueKey = "notif-$id",
+                        title = cleanTitle,
+                        body = cleanMessage
+                    )
+                    showMessage("Push & in-app notification sent to all users!")
+                    onDone()
+                }
+                .onFailure { showMessage("Failed to notify users: ${it.message}") }
+        }
+    }
+
+    fun markAppNotificationRead(notification: AppNotification) {
+        val uid = currentUser.value?.id.orEmpty()
+        if (uid.isBlank()) return
+        viewModelScope.launch {
+            repo.markNotificationRead(notification, uid)
+        }
+    }
+
+    fun markAllAppNotificationsRead() {
+        val uid = currentUser.value?.id.orEmpty()
+        if (uid.isBlank()) return
+        viewModelScope.launch {
+            unreadAppNotifications.value.forEach { n ->
+                repo.markNotificationRead(n, uid)
             }
         }
     }

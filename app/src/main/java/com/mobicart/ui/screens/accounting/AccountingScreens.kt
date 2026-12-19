@@ -369,12 +369,39 @@ fun DuesManagementScreen(
     val payables = remember(ledgerEntries, dateFilter) {
         ledgerEntries.filter { !it.settled && it.partyType != "Customer" && it.entryType == "Credit" && dateFilter.matches(if (it.dueDate > 0) it.dueDate else it.timestamp) }
     }
+    val totalReceivable = remember(receivables) { receivables.sumOf { it.amount } }
+    val totalPayable = remember(payables) { payables.sumOf { it.amount } }
     val list = if (tabIndex == 0) receivables else payables
     val now = System.currentTimeMillis()
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text("Dues & Partial Payments", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ElevatedCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("Owed to You", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                    Text(
+                        if (canSeeDues) Formatters.currency(totalReceivable) else "Restricted",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MobiColors.EmeraldSuccess
+                    )
+                }
+            }
+            ElevatedCard(modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("You Owe (Suppliers)", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                    Text(
+                        if (canSeeDues) Formatters.currency(totalPayable) else "Restricted",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (totalPayable > 0.0) MobiColors.RoseDanger else MobiColors.TextPrimary
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         DateFilterBar(state = dateFilter, onStateChange = { dateFilter = it })
         Spacer(Modifier.height(8.dp))
 

@@ -93,6 +93,9 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     val isPinUnlocked by vm.isPinUnlocked.collectAsState()
     val pendingUserCount by vm.pendingUserCount.collectAsState()
     val activeReminders by vm.activeReminders.collectAsState()
+    val appNotifications by vm.appNotifications.collectAsState()
+    val unreadNotifications by vm.unreadAppNotifications.collectAsState()
+    val totalNotifCount = activeReminders.size + unreadNotifications.size
     val snackbarMessage by vm.snackbarMessage.collectAsState()
 
     var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -164,10 +167,11 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 add(NavEntry(Routes.OVERALL_STOCK, "Overall Stock", Icons.Default.Smartphone))
             if (activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW))
                 add(NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping))
-            if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW))
-                add(NavEntry(Routes.BUYBACK_CALC, "Buy back guess", Icons.Default.Calculate))
-            if (activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW))
-                add(NavEntry(Routes.DIAGNOSTICS, "Phone check", Icons.Default.FactCheck))
+            if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW) ||
+                activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
+            ) {
+                add(NavEntry(Routes.BUYBACK_CALC, "Buy back & Phone check", Icons.Default.FactCheck))
+            }
             if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR) ||
                 activeRole.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
             ) {
@@ -204,6 +208,12 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     }
 
     if (showNotificationsSheet) {
+        var broadcastTitle by remember { mutableStateOf("") }
+        var broadcastBody by remember { mutableStateOf("") }
+        val canBroadcast = !isSeller && (
+            activeRole.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.CREATE) ||
+                UserRole.isAdminOrOwner(activeRole.name)
+            )
         ModalBottomSheet(onDismissRequest = { showNotificationsSheet = false }) {
             Column(
                 modifier = Modifier
@@ -218,17 +228,98 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                 ) {
                     Text(
-                        "Active Notifications (${activeReminders.size})",
+                        "Notifications ($totalNotifCount)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    if (!isSeller && activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR)) {
-                        TextButton(onClick = {
-                            showNotificationsSheet = false
-                            navigateTo(Routes.CALENDAR_FOLLOWUPS)
-                        }) { Text("Open Calendar") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (unreadNotifications.isNotEmpty()) {
+                            TextButton(onClick = { vm.markAllAppNotificationsRead() }) { Text("Mark All Read") }
+                        }
+                        if (!isSeller && activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR)) {
+                            TextButton(onClick = {
+                                showNotificationsSheet = false
+                                navigateTo(Routes.CALENDAR_FOLLOWUPS)
+                            }) { Text("Calendar") }
+                        }
                     }
                 }
+
+                if (canBroadcast) {
+                    ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Notify All Users (Push + In-App)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            OutlinedTextField(
+                                value = broadcastTitle,
+                                onValueChange = { broadcastTitle = it },
+                                label = { Text("Alert Title *") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = broadcastBody,
+                                onValueChange = { broadcastBody = it },
+                                label = { Text("Message *") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    vm.broadcastNotificationToAllUsers(broadcastTitle, broadcastBody) {
+                                        broadcastTitle = ""
+                                        broadcastBody = ""
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            ) {
+                                Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Send Push & In-App Alert", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (appNotifications.isNotEmpty()) {
+                    Text(
+                        "Team Alerts (${unreadNotifications.size} unread)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    appNotifications.take(12).forEach { notif ->
+                        val isUnread = unreadNotifications.any { it.id == notif.id }
+                        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        notif.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isUnread) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isUnread) {
+                                        TextButton(onClick = { vm.markAppNotificationRead(notif) }) { Text("Mark Read") }
+                                    }
+                                }
+                                Text(notif.message, style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                                Text(
+                                    "${notif.createdBy.ifBlank { "System" }} • ${com.mobicart.util.Formatters.dateTime(notif.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MobiColors.TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    "Active Reminders (${activeReminders.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
                 if (activeReminders.isEmpty()) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -327,10 +418,11 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                             add(NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart))
                         if (activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW))
                             add(NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping))
-                        if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW))
-                            add(NavEntry(Routes.BUYBACK_CALC, "Buy back guess", Icons.Default.Calculate))
-                        if (activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW))
-                            add(NavEntry(Routes.DIAGNOSTICS, "Phone check", Icons.Default.FactCheck))
+                        if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW) ||
+                            activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
+                        ) {
+                            add(NavEntry(Routes.BUYBACK_CALC, "Buy back & Phone check", Icons.Default.FactCheck))
+                        }
                     }
                 )
                 if (activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)) {
@@ -491,17 +583,17 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         IconButton(onClick = { showNotificationsSheet = true }) {
                             BadgedBox(
                                 badge = {
-                                    if (activeReminders.isNotEmpty()) {
+                                    if (totalNotifCount > 0) {
                                         Badge {
-                                            Text(if (activeReminders.size > 99) "99+" else activeReminders.size.toString())
+                                            Text(if (totalNotifCount > 99) "99+" else totalNotifCount.toString())
                                         }
                                     }
                                 }
                             ) {
                                 Icon(
-                                    imageVector = if (activeReminders.isNotEmpty()) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                                    imageVector = if (totalNotifCount > 0) Icons.Default.NotificationsActive else Icons.Default.Notifications,
                                     contentDescription = "Notifications",
-                                    tint = if (activeReminders.isNotEmpty()) MobiColors.AmberWarning else LocalContentColor.current
+                                    tint = if (totalNotifCount > 0) MobiColors.AmberWarning else LocalContentColor.current
                                 )
                             }
                         }
@@ -560,35 +652,35 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                             selected = currentRoute == Routes.DASHBOARD,
                             onClick = { navigateTo(Routes.DASHBOARD) },
                             icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                            label = { Text("Home") },
+                            label = { Text("Home", maxLines = 1, softWrap = false) },
                             colors = navColors
                         )
                         NavigationBarItem(
                             selected = currentRoute == Routes.READY_STOCK || currentRoute == Routes.OVERALL_STOCK,
                             onClick = { navigateTo(Routes.READY_STOCK) },
                             icon = { Icon(Icons.Default.Inventory2, contentDescription = "Stock") },
-                            label = { Text("Stock") },
+                            label = { Text("Stock", maxLines = 1, softWrap = false) },
                             colors = navColors
                         )
                         NavigationBarItem(
-                            selected = currentRoute == Routes.TOOLS_HUB || currentRoute == Routes.DIAGNOSTICS || currentRoute == Routes.BUYBACK_CALC,
-                            onClick = { navigateTo(Routes.TOOLS_HUB) },
-                            icon = { Icon(Icons.Default.Build, contentDescription = "Diagnostics & Tools") },
-                            label = { Text("Tools") },
+                            selected = currentRoute == Routes.SALES_HISTORY,
+                            onClick = { navigateTo(Routes.SALES_HISTORY) },
+                            icon = { Icon(Icons.Default.ReceiptLong, contentDescription = "Transaction History") },
+                            label = { Text("History", maxLines = 1, softWrap = false) },
                             colors = navColors
                         )
                         NavigationBarItem(
                             selected = currentRoute == Routes.REPORTS,
                             onClick = { navigateTo(Routes.REPORTS) },
                             icon = { Icon(Icons.Default.Analytics, contentDescription = "Reports") },
-                            label = { Text("Reports") },
+                            label = { Text("Reports", maxLines = 1, softWrap = false) },
                             colors = navColors
                         )
                         NavigationBarItem(
                             selected = showFeaturePicker,
                             onClick = { showFeaturePicker = true },
                             icon = { Icon(Icons.Default.MoreHoriz, contentDescription = "More") },
-                            label = { Text("More") },
+                            label = { Text("More", maxLines = 1, softWrap = false) },
                             colors = navColors
                         )
                     }
@@ -627,7 +719,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 }
                 composable(Routes.DIAGNOSTICS) {
                     if (vm.canAccessRoute(Routes.DIAGNOSTICS)) {
-                        PhoneCheckScreen(vm = vm)
+                        PhoneCheckScreen(vm = vm, onProceedToBuyPhone = { navigateTo(Routes.BUY_PHONE) })
                     } else AccessDeniedScreen()
                 }
                 composable(Routes.TOOLS_HUB) {

@@ -23,6 +23,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mobicart.R
 import com.mobicart.data.model.AppModuleKey
 import com.mobicart.data.model.CalendarPermissionAction
@@ -396,7 +397,7 @@ fun DashboardScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             TradeMatrixTile(
-                                title = "Dealer Lot",
+                                title = "Dealer Sell",
                                 subtitle = "B2B Lot",
                                 icon = Icons.Default.Inventory,
                                 containerColor = SellDealerBg,
@@ -562,6 +563,7 @@ private fun OverviewPipelineCard(
 ) {
     Surface(
         modifier = modifier
+            .heightIn(min = 126.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
@@ -569,8 +571,8 @@ private fun OverviewPipelineCard(
         shadowElevation = 2.dp
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -580,15 +582,15 @@ private fun OverviewPipelineCard(
                 Column(Modifier.weight(1f)) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                        fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF0F172A),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         subtitle,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
                         color = Color(0xFF64748B),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -603,17 +605,31 @@ private fun OverviewPipelineCard(
                     Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
                 }
             }
-            Text(
-                value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val baseSp = when {
+                    value.length >= 11 -> 20f
+                    value.length >= 9 -> 24f
+                    value.length >= 7 -> 26f
+                    else -> 30f
+                }
+                val widthCappedSp = if (maxWidth < 140.dp && value.length >= 7) minOf(baseSp, 22f) else baseSp
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = widthCappedSp.sp,
+                        lineHeight = (widthCappedSp * 1.15f).sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip
+                )
+            }
             Text(
                 foot,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                 color = Color(0xFF64748B),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

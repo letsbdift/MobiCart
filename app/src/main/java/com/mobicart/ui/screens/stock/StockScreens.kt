@@ -1,6 +1,8 @@
 package com.mobicart.ui.screens.stock
 
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -15,9 +17,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mobicart.data.model.*
 import com.mobicart.ui.components.*
@@ -45,6 +50,7 @@ fun ReadyStockScreen(
 
     var search by remember { mutableStateOf("") }
     var selectedGrade by remember { mutableStateOf("All") }
+    var catalogMode by remember { mutableStateOf("Catalog") } // "Catalog" = Ready to Sell & Share, "Floor" = Operational Shop Floor
     var readyFilter by remember { mutableStateOf("Ready") } // "Ready", "Not Ready", "All"
     var showShareDialog by remember { mutableStateOf(false) }
     var shareDate by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -66,13 +72,24 @@ fun ReadyStockScreen(
         PdfPreviewDialog(pdfUri = uri, title = "Ready to Sell Stock (Table PDF)", onDismiss = { previewPdfUri = null })
     }
 
-    val activeStock = remember(devices) { devices.filter { it.status != DeviceStatus.SOLD } }
-    val filtered = remember(activeStock, search, selectedGrade, readyFilter) {
+    val selectedBranchId by vm.selectedBranchId.collectAsState()
+    val localBranchId = if (selectedBranchId == "ALL") vm.activeWriteBranchId() else selectedBranchId
+    val activeStock = remember(devices, catalogMode, localBranchId) {
+        devices.filter { d ->
+            d.status != DeviceStatus.SOLD &&
+                (catalogMode == "Catalog" || d.branchId == localBranchId || branches.size <= 1)
+        }
+    }
+    val filtered = remember(activeStock, catalogMode, search, selectedGrade, readyFilter) {
         activeStock.filter { d ->
-            val matchReady = when (readyFilter) {
-                "Ready" -> d.readyStatusLabel() == "Ready"
-                "Not Ready" -> d.readyStatusLabel() == "Not Ready"
-                else -> true
+            val matchReady = if (catalogMode == "Catalog") {
+                d.status == DeviceStatus.IN_STOCK && (d.readyToSell || d.diagnosticPassed)
+            } else {
+                when (readyFilter) {
+                    "Ready" -> d.readyStatusLabel() == "Ready"
+                    "Not Ready" -> d.readyStatusLabel() == "Not Ready"
+                    else -> true
+                }
             }
             val matchGrade = selectedGrade == "All" || d.grade == selectedGrade
             val matchSearch = search.isBlank() ||
@@ -149,14 +166,56 @@ fun ReadyStockScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Ready to Sell Stock", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("${filtered.size} phones • Grade & Status view", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                Text(
+                    if (catalogMode == "Catalog") "Ready to Sell & Share" else "Shop Floor Stock",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    if (catalogMode == "Catalog") "${filtered.size} cleared units • Buyer catalog (no cost data)"
+                    else "${filtered.size} phones • ${vm.branchName(localBranchId)} floor",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MobiColors.TextMuted
+                )
             }
-            if (canShareStock) {
-                FilledTonalButton(onClick = { showShareDialog = true }) {
+            if (canShareStock && catalogMode == "Catalog") {
+                FilledTonalButton(
+                    onClick = { showShareDialog = true },
+                    modifier = Modifier.heightIn(min = 42.dp)
+                ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Share Stock")
+                    Text("Share Stock", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFE2E8F0))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("Catalog" to "Ready Catalog", "Floor" to "Shop Floor").forEach { (key, label) ->
+                val selected = catalogMode == key
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) Color.White else Color.Transparent)
+                        .clickable { catalogMode = key }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = if (selected) MobiColors.TextPrimary else MobiColors.TextMuted
+                    )
                 }
             }
         }
@@ -173,8 +232,10 @@ fun ReadyStockScreen(
         Spacer(Modifier.height(8.dp))
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(listOf("Ready", "Not Ready", "All")) { st ->
-                FilterChip(selected = readyFilter == st, onClick = { readyFilter = st }, label = { Text(st) })
+            if (catalogMode == "Floor") {
+                items(listOf("Ready", "Not Ready", "All")) { st ->
+                    FilterChip(selected = readyFilter == st, onClick = { readyFilter = st }, label = { Text(st) })
+                }
             }
             items(listOf("All") + DeviceGrade.ALL) { gr ->
                 if (gr != "All") {
@@ -234,7 +295,7 @@ fun ReadyStockScreen(
                                 if (dev.minSellingPrice > 0) {
                                     Text("Min Price: ${Formatters.currency(dev.minSellingPrice)}", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning)
                                 }
-                                if (!isSeller && isPinUnlocked) {
+                                if (catalogMode == "Floor" && !isSeller && isPinUnlocked) {
                                     Text("Unit Cost (incl. repair): ${Formatters.currency(dev.totalCost())}", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                                 }
                             }
@@ -280,14 +341,17 @@ fun OverallStockScreen(
     var search by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("All") }
     var gradeFilter by remember { mutableStateOf("All") }
+    var branchFilterId by remember { mutableStateOf("ALL") }
     var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
     var showMovements by remember { mutableStateOf(false) }
+    var showImeiTransfer by remember { mutableStateOf(false) }
     var activeDevice by remember { mutableStateOf<PhoneDevice?>(null) }
     var repairDevice by remember { mutableStateOf<PhoneDevice?>(null) }
     var transferDevice by remember { mutableStateOf<PhoneDevice?>(null) }
 
-    val filtered = remember(devices, search, statusFilter, gradeFilter, dateFilter) {
+    val filtered = remember(devices, search, statusFilter, gradeFilter, branchFilterId, dateFilter) {
         devices.filter { d ->
+            val mb = branchFilterId == "ALL" || d.branchId == branchFilterId
             val ms = statusFilter == "All" || d.status == statusFilter
             val mg = gradeFilter == "All" || d.grade == gradeFilter
             val relevantDate = if (d.status == DeviceStatus.SOLD && d.soldAt > 0L) d.soldAt else d.purchasedAt
@@ -296,7 +360,7 @@ fun OverallStockScreen(
                 d.displayTitle().contains(search, ignoreCase = true) ||
                 d.imei.contains(search) ||
                 d.customerName.contains(search, ignoreCase = true)
-            ms && mg && md && mq
+            mb && ms && mg && md && mq
         }
     }
     val filteredMovements = remember(stockTransfers, dateFilter) {
@@ -369,18 +433,112 @@ fun OverallStockScreen(
         )
     }
 
+    if (showImeiTransfer) {
+        val transferable = remember(devices) { devices.filter { it.status != DeviceStatus.SOLD } }
+        var imeiQuery by remember { mutableStateOf("") }
+        var pickedDev by remember(transferable) { mutableStateOf(transferable.firstOrNull()) }
+        val resolvedDev = remember(imeiQuery, pickedDev, transferable) {
+            if (imeiQuery.isNotBlank()) transferable.firstOrNull { it.imei.contains(imeiQuery, ignoreCase = true) }
+            else pickedDev
+        }
+        val destOptions = branches.filter { it.id != resolvedDev?.branchId }
+        var destBranch by remember(resolvedDev?.id) { mutableStateOf(destOptions.firstOrNull()) }
+        var xferNote by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showImeiTransfer = false },
+            title = { Text("Transfer by IMEI", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = imeiQuery,
+                        onValueChange = { imeiQuery = it.filter { c -> c.isDigit() }.take(15) },
+                        label = { Text("Enter IMEI (or pick below)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (imeiQuery.isBlank() && transferable.isNotEmpty()) {
+                        DropdownField(
+                            label = "Select Active IMEI",
+                            selected = pickedDev?.let { "${it.displayTitle()} (${it.imei.takeLast(6)})" } ?: "",
+                            options = transferable.map { "${it.displayTitle()} (${it.imei.takeLast(6)})" },
+                            onSelected = { label ->
+                                pickedDev = transferable.firstOrNull { "${it.displayTitle()} (${it.imei.takeLast(6)})" == label }
+                            }
+                        )
+                    }
+                    if (resolvedDev != null) {
+                        Text(
+                            "${resolvedDev.displayTitle()} • Current: ${vm.branchName(resolvedDev.branchId)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MobiColors.IndigoPrimary
+                        )
+                        if (destOptions.isEmpty()) {
+                            Text("Add another branch in My Shop to transfer.", color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            DropdownField(
+                                label = "New Assigned Branch",
+                                selected = destBranch?.name ?: "",
+                                options = destOptions.map { it.name },
+                                onSelected = { name -> destBranch = destOptions.firstOrNull { it.name == name } }
+                            )
+                            OutlinedTextField(
+                                value = xferNote,
+                                onValueChange = { xferNote = it },
+                                label = { Text("Transfer Note") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        Text("No matching active device found for IMEI.", color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = resolvedDev != null && destBranch != null,
+                    onClick = {
+                        if (resolvedDev != null && destBranch != null) {
+                            vm.transferDevice(resolvedDev, destBranch!!, xferNote)
+                            showImeiTransfer = false
+                        }
+                    }
+                ) { Text("Transfer Branch") }
+            },
+            dismissButton = { TextButton(onClick = { showImeiTransfer = false }) { Text("Cancel") } }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Inventory (${filtered.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            FilterChip(
-                selected = showMovements,
-                onClick = { showMovements = !showMovements },
-                label = { Text("Movements (${filteredMovements.size})") }
-            )
+            Column(Modifier.weight(1f)) {
+                Text("Inventory Management (${filtered.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Master Ledger • Lifecycle, costs & branch transfers", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!isSeller && branches.size > 1) {
+                    FilledTonalButton(
+                        onClick = { showImeiTransfer = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 38.dp)
+                    ) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Transfer", maxLines = 1, softWrap = false)
+                    }
+                }
+                FilterChip(
+                    selected = showMovements,
+                    onClick = { showMovements = !showMovements },
+                    label = { Text("Moves (${filteredMovements.size})", maxLines = 1, softWrap = false) }
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         DateFilterBar(state = dateFilter, onStateChange = { dateFilter = it })
@@ -394,6 +552,16 @@ fun OverallStockScreen(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(8.dp))
+        if (branches.size > 1) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChip(selected = branchFilterId == "ALL", onClick = { branchFilterId = "ALL" }, label = { Text("All Branches") })
+                }
+                items(branches, key = { it.id }) { br ->
+                    FilterChip(selected = branchFilterId == br.id, onClick = { branchFilterId = br.id }, label = { Text(br.name) })
+                }
+            }
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(listOf("All") + DeviceStatus.ALL) { st ->
                 FilterChip(selected = statusFilter == st, onClick = { statusFilter = st }, label = { Text(st) })
@@ -606,7 +774,7 @@ fun StockAuditScreen(vm: MobiCartViewModel) {
 
         if (missing.isNotEmpty()) {
             ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Missing from Shelf Scan (${missing.size})", fontWeight = FontWeight.Bold, color = MobiColors.AmberWarning)
                     missing.forEach { d ->
                         Row(
@@ -614,8 +782,28 @@ fun StockAuditScreen(vm: MobiCartViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${d.displayTitle()} (${d.imei.takeLast(6)})", style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { scannedImeis = scannedImeis + d.imei }) { Text("Mark Scanned") }
+                            Text(
+                                "${d.displayTitle()} (${d.imei.takeLast(6)})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MobiColors.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            )
+                            OutlinedButton(
+                                onClick = { scannedImeis = scannedImeis + d.imei },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 38.dp)
+                            ) {
+                                Text(
+                                    "Mark Scanned",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }

@@ -25,6 +25,7 @@ class MobiCartRepository @Inject constructor(
     val usersFlow: Flow<List<StaffUser>> = genericRepo.getCollection(Collections.USERS)
     val rolesFlow: Flow<List<RoleDefinition>> = genericRepo.getCollection(Collections.ROLES)
     val followUpsFlow: Flow<List<FollowUpReminder>> = genericRepo.getCollection(Collections.FOLLOW_UPS)
+    val appNotificationsFlow: Flow<List<AppNotification>> = genericRepo.getCollection(Collections.APP_NOTIFICATIONS)
     val cashifyRatesFlow: Flow<List<CashifyMarketRate>> = genericRepo.getCollection(Collections.CASHIFY_RATES)
     val buybackQuotesFlow: Flow<List<BuybackQuote>> = genericRepo.getCollection(Collections.BUYBACK_QUOTES)
 
@@ -1157,6 +1158,17 @@ class MobiCartRepository @Inject constructor(
 
     suspend fun saveStockAudit(record: StockAuditRecord): Result<String> =
         genericRepo.addDocument(Collections.STOCK_AUDITS, record)
+
+    suspend fun publishNotification(notification: AppNotification): Result<String> =
+        genericRepo.addDocument(Collections.APP_NOTIFICATIONS, notification)
+
+    suspend fun markNotificationRead(notification: AppNotification, userId: String): Result<Unit> {
+        if (notification.id.isBlank() || userId.isBlank()) return Result.success(Unit)
+        val updated = notification.copy(
+            readByUserIds = (notification.readByUserIds.orEmpty() + userId).distinct()
+        )
+        return genericRepo.setDocument(Collections.APP_NOTIFICATIONS, notification.id, updated)
+    }
 
     suspend fun saveCashifyRate(rate: CashifyMarketRate): Result<Unit> {
         val docId = rate.id.ifBlank {

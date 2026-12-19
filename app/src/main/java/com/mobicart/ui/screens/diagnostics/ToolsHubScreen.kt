@@ -45,26 +45,17 @@ fun ToolsHubScreen(
     val isSeller by vm.isSellerRole.collectAsState()
 
     val tools = buildList {
-        if (activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)) {
+        if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW) ||
+            activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
+        ) {
             add(
                 DiagnosticToolItem(
-                    title = "Phone check",
-                    subtitle = "13-point hardware diagnostics & condition verification",
-                    route = Routes.DIAGNOSTICS,
-                    icon = Icons.Default.Build,
+                    title = "Buy back & Phone check",
+                    subtitle = "Unified 13-point diagnostics (existing stock or new buyback valuation)",
+                    route = if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)) Routes.BUYBACK_CALC else Routes.DIAGNOSTICS,
+                    icon = Icons.Default.FactCheck,
                     tint = Color(0xFF047857),
-                    badge = "LAB"
-                )
-            )
-        }
-        if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)) {
-            add(
-                DiagnosticToolItem(
-                    title = "Buy back guess",
-                    subtitle = "Dual-mode offer estimator & market rate comparison",
-                    route = Routes.BUYBACK_CALC,
-                    icon = Icons.Default.Calculate,
-                    tint = Color(0xFF1D4ED8)
+                    badge = "UNIFIED"
                 )
             )
         }

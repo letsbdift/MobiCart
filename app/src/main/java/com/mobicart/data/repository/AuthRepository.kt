@@ -11,6 +11,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.gson.Gson
 import com.mobicart.BuildConfig
 import com.mobicart.MobiCartApp
+import com.mobicart.data.model.AppNotification
 import com.mobicart.data.model.Collections
 import com.mobicart.data.model.DefaultRoles
 import com.mobicart.data.model.ShopConfig
@@ -220,6 +221,18 @@ class AuthRepository @Inject constructor(
                 _currentStaffUser.value = profile
             } else {
                 auth.signOut()
+                runCatching {
+                    val alert = AppNotification(
+                        branchId = "ALL",
+                        title = "New User Pending Approval",
+                        message = "$cleanName ($requestedRole) registered and is awaiting Admin approval.",
+                        type = "APPROVAL",
+                        referenceId = uid,
+                        createdBy = cleanName,
+                        createdByUserId = uid
+                    )
+                    firestore.collection(Collections.APP_NOTIFICATIONS).add(alert).await()
+                }
                 saveCachedUser(null)
                 _currentStaffUser.value = null
             }
