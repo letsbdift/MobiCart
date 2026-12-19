@@ -50,8 +50,8 @@ fun ToolsHubScreen(
         ) {
             add(
                 DiagnosticToolItem(
-                    title = "Buy back & Phone check",
-                    subtitle = "Unified 13-point diagnostics (existing stock or new buyback valuation)",
+                    title = "Guess Buyback & Phone check",
+                    subtitle = "Assess Phone Health • 13-point diagnostics & AI buyback quote",
                     route = if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)) Routes.BUYBACK_CALC else Routes.DIAGNOSTICS,
                     icon = Icons.Default.FactCheck,
                     tint = Color(0xFF047857),

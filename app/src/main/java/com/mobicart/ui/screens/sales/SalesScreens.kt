@@ -2,6 +2,7 @@ package com.mobicart.ui.screens.sales
 
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,11 +18,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
 import com.mobicart.data.model.*
 import com.mobicart.ui.components.*
 import com.mobicart.ui.theme.MobiColors
@@ -1125,9 +1130,16 @@ fun SalesHistoryScreen(
     var search by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf(if (isSeller) TransactionType.PHONE_SALE else "All") }
     var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
+    var sortCol by remember { mutableStateOf<String?>("date") }
+    var sortAsc by remember { mutableStateOf(false) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
     var inspectDevice by remember { mutableStateOf<PhoneDevice?>(null) }
     var repairTargetDevice by remember { mutableStateOf<PhoneDevice?>(null) }
+    var photoGalleryPreview by remember { mutableStateOf<Triple<String, String, List<String>>?>(null) }
+
+    photoGalleryPreview?.let { (url, title, urls) ->
+        FullScreenPhotoDialog(url = url, title = title, galleryUrls = urls, onDismiss = { photoGalleryPreview = null })
+    }
 
     val liveInspectDevice = inspectDevice?.let { sel -> devices.firstOrNull { it.id == sel.id } ?: sel }
     liveInspectDevice?.let { dev ->
@@ -1155,8 +1167,8 @@ fun SalesHistoryScreen(
         PdfPreviewDialog(pdfUri = uri, title = title, onDismiss = { previewPdf = null })
     }
 
-    val filtered = remember(transactions, search, typeFilter, dateFilter, isSeller) {
-        transactions.filter { t ->
+    val filtered = remember(transactions, search, typeFilter, dateFilter, isSeller, sortCol, sortAsc) {
+        val base = transactions.filter { t ->
             val mt = if (isSeller) t.type == TransactionType.PHONE_SALE else (typeFilter == "All" || t.type == typeFilter)
             val md = dateFilter.matches(t.timestamp)
             val mq = search.isBlank() ||
@@ -1166,6 +1178,15 @@ fun SalesHistoryScreen(
                 t.invoiceNumber.contains(search, ignoreCase = true)
             mt && md && mq
         }
+        val cmp = when (sortCol) {
+            "ref" -> compareBy<Transaction> { it.invoiceNumber }
+            "type" -> compareBy<Transaction> { it.type }
+            "item" -> compareBy<Transaction> { it.itemTitle.lowercase() }
+            "imei" -> compareBy<Transaction> { it.imei }
+            "amount" -> compareBy<Transaction> { it.amount }
+            else -> compareBy<Transaction> { it.timestamp }
+        }
+        if (sortAsc) base.sortedWith(cmp) else base.sortedWith(cmp.reversed())
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -1175,7 +1196,7 @@ fun SalesHistoryScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                if (isSeller) "Print / Share Invoices (${filtered.size})" else "Sales History (${filtered.size})",
+                if (isSeller) "Print / Share Invoices (${filtered.size})" else "Transaction History (${filtered.size})",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -1210,66 +1231,170 @@ fun SalesHistoryScreen(
         }
         Spacer(Modifier.height(8.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
             items(filtered, key = { it.id }) { txn ->
-                val dev = devices.firstOrNull { it.id == txn.deviceId }
+                val dev = devices.firstOrNull { it.id == txn.deviceId || (txn.imei.isNotBlank() && it.imei == txn.imei) }
                 val br = branches.firstOrNull { it.id == txn.branchId }
+                // Privacy: strictly intake Mobile Photographs only (exclude KYC / ID proof photos)
+                val devicePhotos = dev?.devicePhotoUrls.orEmpty().filter { it.isNotBlank() }
+
                 ElevatedCard(
                     onClick = { if (dev != null) inspectDevice = dev },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${txn.invoiceNumber} • ${txn.type}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
-                            Text(Formatters.dateTime(txn.timestamp), style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
-                        }
-                        Text(txn.itemTitle, fontWeight = FontWeight.SemiBold)
-                        Text("${txn.partyName} • IMEI: ${txn.imei.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                        Text("Amount: ${Formatters.currency(txn.amount)} (${txn.paymentMode})", fontWeight = FontWeight.Bold)
-                        if (dev != null && (txn.type == TransactionType.CUSTOMER_BUY || txn.type == TransactionType.DEALER_BUY || txn.type == TransactionType.REPAIR)) {
-                            Text(
-                                "Tap for Details & ${(dev.devicePhotoUrls.orEmpty().size + dev.kycImageUrls.orEmpty().size)} photo(s)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MobiColors.TealAccent
-                            )
-                            if (dev.status == DeviceStatus.IN_REPAIR && !isSeller) {
-                                FilledTonalButton(
-                                    onClick = { repairTargetDevice = dev },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.BuildCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Move to In Stock (+ Repair Cost)", fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${txn.invoiceNumber} • ${txn.type}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MobiColors.IndigoPrimary
+                                    )
+                                    Text(
+                                        Formatters.dateTime(txn.timestamp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MobiColors.TextMuted
+                                    )
+                                }
+                                Text(txn.itemTitle, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${txn.partyName.ifBlank { "Walk-in" }} • IMEI: ${txn.imei.ifBlank { "-" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MobiColors.TextMuted
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Amount: ${Formatters.currency(txn.amount)} (${txn.paymentMode})",
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    if (!isSeller && txn.type == TransactionType.PHONE_SALE) {
+                                        PinProtectedAmount(
+                                            amount = txn.profit,
+                                            isUnlocked = isPinUnlocked,
+                                            onRequestUnlock = { onRequestPin {} },
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Right-aligned 60x60dp Mobile Photo Thumbnail (vertically centered, +N badge, neutral fallback)
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFF1F5F9))
+                                    .clickable {
+                                        when {
+                                            devicePhotos.isNotEmpty() -> photoGalleryPreview = Triple(
+                                                devicePhotos.first(),
+                                                "${txn.itemTitle} — Mobile Photos",
+                                                devicePhotos
+                                            )
+                                            dev != null -> inspectDevice = dev
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (devicePhotos.isNotEmpty()) {
+                                    SubcomposeAsyncImage(
+                                        model = devicePhotos.first(),
+                                        contentDescription = txn.itemTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                        loading = {
+                                            Box(Modifier.fillMaxSize().background(Color(0xFFE2E8F0)))
+                                        },
+                                        error = {
+                                            Box(Modifier.fillMaxSize().background(Color(0xFFF1F5F9)), contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Default.Smartphone, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(24.dp))
+                                            }
+                                        }
+                                    )
+                                    if (devicePhotos.size > 1) {
+                                        Surface(
+                                            color = Color(0xCC0F172A),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(3.dp)
+                                        ) {
+                                            Text(
+                                                "+${devicePhotos.size - 1}",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Icon(
+                                        Icons.Default.Smartphone,
+                                        contentDescription = "No photos",
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier.size(24.dp)
+                                    )
                                 }
                             }
                         }
-                        if (!isSeller && txn.type == TransactionType.PHONE_SALE) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Profit: ", style = MaterialTheme.typography.labelSmall)
-                                PinProtectedAmount(
-                                    amount = txn.profit,
-                                    isUnlocked = isPinUnlocked,
-                                    onRequestUnlock = { onRequestPin {} },
-                                    style = MaterialTheme.typography.labelSmall
-                                )
+
+                        if (dev != null && dev.status == DeviceStatus.IN_REPAIR && !isSeller) {
+                            FilledTonalButton(
+                                onClick = { repairTargetDevice = dev },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 42.dp)
+                            ) {
+                                Icon(Icons.Default.BuildCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Move to In Stock (+ Repair Cost)", fontWeight = FontWeight.Bold)
                             }
                         }
+
                         if (txn.type == TransactionType.PHONE_SALE) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton(onClick = {
-                                    DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = true)
-                                        .onSuccess { uri -> DocumentExporter.printPdfUri(context, uri, "Invoice_${txn.invoiceNumber}_80mm") }
-                                }) { Text("Print 80mm") }
-                                TextButton(onClick = {
-                                    DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = false)
-                                        .onSuccess { uri -> previewPdf = uri to "Invoice ${txn.invoiceNumber}" }
-                                }) { Text("View / Share PDF") }
-                                TextButton(onClick = {
-                                    DocumentExporter.shareText(context, DocumentExporter.buildSaleBillWhatsAppText(txn, dev, shopConfig), "WhatsApp Bill")
-                                }) { Text("WhatsApp") }
+                                OutlinedButton(
+                                    onClick = {
+                                        DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = true)
+                                            .onSuccess { uri -> DocumentExporter.printPdfUri(context, uri, "Invoice_${txn.invoiceNumber}_80mm") }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp)
+                                ) { Text("80mm", maxLines = 1, softWrap = false) }
+                                FilledTonalButton(
+                                    onClick = {
+                                        DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = false)
+                                            .onSuccess { uri -> previewPdf = uri to "Invoice ${txn.invoiceNumber}" }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp)
+                                ) { Text("PDF", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) }
+                                TextButton(
+                                    onClick = {
+                                        DocumentExporter.shareText(context, DocumentExporter.buildSaleBillWhatsAppText(txn, dev, shopConfig), "WhatsApp Bill")
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp)
+                                ) { Text("WhatsApp", maxLines = 1, softWrap = false) }
                             }
                         }
                     }

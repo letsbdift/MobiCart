@@ -95,6 +95,50 @@ object DocumentExporter {
         context.startActivity(chooser)
     }
 
+    /**
+     * Attempts to share a PDF + caption directly to WhatsApp for the chosen recipient phone,
+     * falling back gracefully to WhatsApp Business or the Android system share sheet if needed.
+     */
+    fun sharePdfViaWhatsApp(
+        context: Context,
+        pdfUri: Uri,
+        caption: String,
+        recipientPhoneDigits: String
+    ) {
+        val digits = recipientPhoneDigits.filter { it.isDigit() }
+        val packagesToTry = listOf("com.whatsapp", "com.whatsapp.w4b")
+        for (pkg in packagesToTry) {
+            val targeted = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_STREAM, pdfUri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                if (digits.length >= 10) {
+                    putExtra("jid", "$digits@s.whatsapp.net")
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (targeted.resolveActivity(context.packageManager) != null) {
+                runCatching {
+                    context.startActivity(targeted)
+                    return
+                }
+            }
+        }
+        // Graceful fallback to native share sheet
+        val fallback = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, pdfUri)
+            putExtra(Intent.EXTRA_TEXT, caption)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(fallback, "Share Stock PDF via WhatsApp").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }
+
     fun printPdfUri(context: Context, pdfUri: Uri, jobName: String) {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
         val adapter = object : PrintDocumentAdapter() {
@@ -307,6 +351,211 @@ object DocumentExporter {
             colX = colX,
             rows = rows
         )
+    }
+
+    /**
+     * Single-Customer Privacy-Safe Quotation PDF:
+     * Excludes purchase cost, dealer cost, repair expenses, profit margin, KYC photos, previous seller, and internal notes.
+     */
+    fun exportSingleCustomerQuotePdf(
+        context: Context,
+        device: PhoneDevice,
+        quotedPrice: Double,
+        shop: ShopConfig,
+        branch: Branch? = null,
+        includeHardwareBadge: Boolean = true,
+        maskImei: Boolean = true
+    ): Result<Uri> {
+        return try {
+            val doc = PdfDocument()
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
+            val c = page.canvas
+
+            val headerPaint = Paint().apply {
+                color = Color.rgb(19, 78, 53)
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            val subPaint = Paint().apply { color = Color.DKGRAY; textSize = 10.5f }
+            val labelPaint = Paint().apply { color = Color.GRAY; textSize = 10f; typeface = Typeface.DEFAULT_BOLD }
+            val valPaint = Paint().apply { color = Color.BLACK; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD }
+            val pricePaint = Paint().apply { color = Color.rgb(19, 78, 53); textSize = 22f; typeface = Typeface.DEFAULT_BOLD }
+            val borderP = Paint().apply { color = Color.rgb(203, 213, 225); strokeWidth = 1f; style = Paint.Style.STROKE }
+
+            var y = 48f
+            c.drawText(storeTitle(shop, branch), 36f, y, headerPaint); y += 18f
+            c.drawText("CUSTOMER DEVICE QUOTATION • Valid Today", 36f, y, subPaint); y += 15f
+            c.drawText("Store Ph: ${branch?.phone?.ifBlank { shop.phone } ?: shop.phone} | ${branch?.address?.ifBlank { shop.address } ?: shop.address}", 36f, y, subPaint); y += 22f
+
+            c.drawRect(36f, y, 559f, y + 250f, borderP)
+            var cy = y + 24f
+            c.drawText("DEVICE", 48f, cy, labelPaint)
+            c.drawText("${device.brand} ${device.model}".trim(), 190f, cy, valPaint); cy += 24f
+
+            c.drawText("SPECS & COLOR", 48f, cy, labelPaint)
+            c.drawText("${device.ram} / ${device.storage} • ${device.color}", 190f, cy, valPaint); cy += 24f
+
+            c.drawText("CONDITION GRADE", 48f, cy, labelPaint)
+            c.drawText(device.grade, 190f, cy, valPaint); cy += 24f
+
+            val imeiDisp = if (maskImei) Formatters.maskImei(device.imei) else device.imei
+            c.drawText("IMEI / SERIAL", 48f, cy, labelPaint)
+            c.drawText(imeiDisp, 190f, cy, valPaint); cy += 24f
+
+            val accList = buildList {
+                if (device.hasBox) add("Original Box")
+                if (device.hasCharger) add("Charger")
+                if (device.hasBill) add("Bill")
+            }.ifEmpty { listOf("Device Only") }.joinToString(", ")
+            c.drawText("ACCESSORIES", 48f, cy, labelPaint)
+            c.drawText(accList, 190f, cy, valPaint); cy += 24f
+
+            if (includeHardwareBadge) {
+                val diag = device.safeDiagnosticReport()
+                c.drawText("QUALITY CHECK", 48f, cy, labelPaint)
+                c.drawText("${diag.passedCount()}/13 Hardware Passed • Battery ${diag.batteryHealthPercent}%", 190f, cy, valPaint); cy += 24f
+            }
+
+            val ageDays = ((System.currentTimeMillis() - device.purchasedAt).coerceAtLeast(0L) / 86_400_000L).toInt()
+            c.drawText("WARRANTY / AGE", 48f, cy, labelPaint)
+            c.drawText("${device.warrantyDays.takeIf { it > 0 } ?: shop.defaultWarrantyDays} Days Store Warranty • Listed ${ageDays}d ago", 190f, cy, valPaint); cy += 28f
+
+            c.drawText("QUOTED OFFER PRICE", 48f, cy, labelPaint)
+            c.drawText(Formatters.currency(quotedPrice), 190f, cy, pricePaint)
+
+            y += 280f
+            drawWrappedText(
+                c,
+                "Terms: Device inspection available in-store before purchase. Prices subject to availability. ${shop.invoiceFooter}",
+                36f,
+                y,
+                523,
+                10f,
+                Color.DKGRAY
+            )
+
+            doc.finishPage(page)
+            val file = getReportFile(context, "Quote_${device.imei.takeLast(6)}_${System.currentTimeMillis()}.pdf")
+            FileOutputStream(file).use { doc.writeTo(it) }
+            doc.close()
+            Result.success(uriForFile(context, file))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Bulk Dealer Distribution Stock Sheet PDF:
+     * Includes IMEI Number, Model Name, Storage/RAM, Condition Grade, Wholesale Price,
+     * Suggested Retail Price, Dealer Margin, Summary Totals, and Stock Terms.
+     * Excludes KYC photos, previous seller details, and internal notes.
+     */
+    fun exportDealerBulkStockPdf(
+        context: Context,
+        devices: List<PhoneDevice>,
+        shop: ShopConfig,
+        branch: Branch? = null,
+        shareDateMillis: Long = System.currentTimeMillis(),
+        expiryDateMillis: Long = System.currentTimeMillis() + 7L * 86_400_000L
+    ): Result<Uri> {
+        return try {
+            val doc = PdfDocument()
+            val titleP = Paint().apply { color = Color.rgb(19, 78, 53); textSize = 15f; typeface = Typeface.DEFAULT_BOLD }
+            val subP = Paint().apply { color = Color.DKGRAY; textSize = 9.2f }
+            val hdrBg = Paint().apply { color = Color.rgb(15, 23, 42) }
+            val hdrTxt = Paint().apply { color = Color.WHITE; textSize = 8.5f; typeface = Typeface.DEFAULT_BOLD }
+            val rowTxt = Paint().apply { color = Color.BLACK; textSize = 8.3f }
+            val boldTxt = Paint().apply { color = Color.BLACK; textSize = 9f; typeface = Typeface.DEFAULT_BOLD }
+            val borderP = Paint().apply { color = Color.rgb(203, 213, 225); strokeWidth = 0.8f; style = Paint.Style.STROKE }
+
+            val storeName = storeTitle(shop, branch)
+            val branchPhone = branch?.phone?.ifBlank { shop.phone } ?: shop.phone
+            val headers = listOf("IMEI Number", "Model Name", "RAM/Stor", "Grade", "Wholesale", "Retail", "Dealer Margin")
+            val colX = listOf(32f, 122f, 245f, 305f, 355f, 425f, 495f)
+
+            var pageNum = 1
+            var page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+            var c = page.canvas
+
+            fun drawHdr(canvas: android.graphics.Canvas, topY: Float): Float {
+                canvas.drawRect(30f, topY, 565f, topY + 20f, hdrBg)
+                headers.forEachIndexed { idx, h -> canvas.drawText(h, colX[idx], topY + 14f, hdrTxt) }
+                return topY + 20f
+            }
+
+            c.drawText("$storeName — Dealer Distribution Stock Sheet (${devices.size} Units)", 32f, 38f, titleP)
+            c.drawText("Share Date: ${Formatters.date(shareDateMillis)} | Valid Until: ${Formatters.date(expiryDateMillis)} | Ph: $branchPhone", 32f, 54f, subP)
+            var y = drawHdr(c, 68f)
+
+            var totalWholesale = 0.0
+            var totalRetail = 0.0
+
+            devices.forEach { d ->
+                if (y > 760f) {
+                    doc.finishPage(page)
+                    pageNum++
+                    page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+                    c = page.canvas
+                    y = drawHdr(c, 36f)
+                }
+                val wholesale = when {
+                    d.minSellingPrice > 0.0 -> d.minSellingPrice
+                    else -> d.targetSellPrice
+                }
+                val retail = d.targetSellPrice.coerceAtLeast(wholesale)
+                val margin = (retail - wholesale).coerceAtLeast(0.0)
+                totalWholesale += wholesale
+                totalRetail += retail
+
+                val row = listOf(
+                    d.imei.take(15),
+                    "${d.brand} ${d.model}".trim().take(21),
+                    "${d.ram}/${d.storage}".replace(" ", "").take(10),
+                    d.grade.replace("Grade ", "Gr "),
+                    Formatters.currency(wholesale),
+                    Formatters.currency(retail),
+                    Formatters.currency(margin)
+                )
+                c.drawRect(30f, y, 565f, y + 18f, borderP)
+                row.forEachIndexed { idx, cell -> c.drawText(cell, colX[idx], y + 13f, rowTxt) }
+                y += 18f
+            }
+
+            if (y > 710f) {
+                doc.finishPage(page)
+                pageNum++
+                page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNum).create())
+                c = page.canvas
+                y = 40f
+            } else {
+                y += 14f
+            }
+
+            val totalMargin = (totalRetail - totalWholesale).coerceAtLeast(0.0)
+            c.drawRect(30f, y, 565f, y + 26f, borderP)
+            c.drawText("TOTALS (${devices.size} Units)", 36f, y + 17f, boldTxt)
+            c.drawText("Wholesale: ${Formatters.currency(totalWholesale)}", 215f, y + 17f, boldTxt)
+            c.drawText("Retail: ${Formatters.currency(totalRetail)}", 350f, y + 17f, boldTxt)
+            c.drawText("Margin: ${Formatters.currency(totalMargin)}", 468f, y + 17f, boldTxt)
+            y += 38f
+
+            c.drawText("STOCK TERMS & DEALER NOTES", 32f, y, boldTxt); y += 14f
+            val terms = buildString {
+                appendLine("• Offer Valid: ${Formatters.date(shareDateMillis)} to ${Formatters.date(expiryDateMillis)} (Subject to prior sale).")
+                appendLine("• Grading & Warranty: Units inspected per store A/B/C grade standards; ${shop.defaultWarrantyDays}-day testing warranty unless stated.")
+                appendLine("• Payment & Dispatch: Full payment / approved dealer credit terms before dispatch. Holds valid 24 hours on confirmation.")
+                append("• Contact: $storeName | $branchPhone | ${branch?.address?.ifBlank { shop.address } ?: shop.address}")
+            }
+            drawWrappedText(c, terms, 32f, y, 528, 8.8f, Color.DKGRAY)
+
+            doc.finishPage(page)
+            val file = getReportFile(context, "DealerStockSheet_${System.currentTimeMillis()}.pdf")
+            FileOutputStream(file).use { doc.writeTo(it) }
+            doc.close()
+            Result.success(uriForFile(context, file))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     /**

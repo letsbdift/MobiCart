@@ -23,7 +23,7 @@ enum class AppModuleKey(val key: String, val displayName: String) {
     INVENTORY_MANAGEMENT("inventory_management", "Inventory Management"),
     TRANSACTION_HISTORY("transaction_history", "Transaction History"),
     NOTIFICATIONS_FOLLOWUPS("notifications_followups", "Notifications & Follow-ups"),
-    BUY_BACK_GUESS("buy_back_guess", "Buy back guess"),
+    BUY_BACK_GUESS("buy_back_guess", "Guess Buyback"),
     PHONE_CHECK("phone_check", "Phone check")
 }
 

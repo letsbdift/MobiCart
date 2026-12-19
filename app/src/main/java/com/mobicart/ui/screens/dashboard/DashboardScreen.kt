@@ -65,6 +65,12 @@ fun DashboardScreen(
     val canBuy = activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.VIEW)
     val canDealerBuy = activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW)
     val canSell = activeRole.hasModulePermission(AppModuleKey.SELL_PHONE, PermissionAction.VIEW)
+    val canGuessBuyback = activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)
+    val canPhoneCheck = activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
+    val canViewInventory = activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)
+    val canEditInventory = activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.EDIT)
+    val canShareStock = activeRole.hasModulePermission(AppModuleKey.SHARE_STOCK, PermissionAction.VIEW)
+    val canTxnHistory = activeRole.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW)
     val canViewAnalytics = !isSeller && activeRole.hasModulePermission(AppModuleKey.DASHBOARD_ANALYTICS, PermissionAction.VIEW)
     val canViewPurchase = activeRole.allowsFinancial(FinancialFieldPermission.PURCHASE_AMOUNT)
     val canViewSelling = activeRole.allowsFinancial(FinancialFieldPermission.SELLING_PRICE)
@@ -241,72 +247,133 @@ fun DashboardScreen(
             val buyVal = if (showMonthMetrics) metrics.monthlyPurchases else metrics.todayPurchases
             val buyCount = if (showMonthMetrics) metrics.monthlyPurchaseCount else metrics.todayPurchaseCount
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OverviewPipelineCard(
-                        title = "Total Sales",
-                        subtitle = "Revenue",
-                        value = if (canViewSelling) Formatters.currency(salesVal) else "$soldCount Sold",
-                        foot = "$soldCount unit(s)",
-                        icon = Icons.Default.ShoppingBag,
-                        accent = Color(0xFF134E35),
-                        containerColor = Color(0xFFECFDF5),
-                        onClick = { onNavigate(Routes.SOLD) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OverviewPipelineCard(
-                        title = "Total Buy",
-                        subtitle = "Purchases",
-                        value = if (canViewPurchase && !isSeller) Formatters.currency(buyVal) else "$buyCount Bought",
-                        foot = "$buyCount unit(s)",
-                        icon = Icons.Default.Inventory2,
-                        accent = Color(0xFF0D9488),
-                        containerColor = Color(0xFFF0FDFA),
-                        onClick = { onNavigate(Routes.BUY_PHONE) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OverviewPipelineCard(
-                        title = "Pipeline Value",
-                        subtitle = "Under Repair",
-                        value = if (canViewPurchase && !isSeller) Formatters.currency(metrics.pipelineRepairValue)
-                        else "${metrics.pipelineRepairCount} Units",
-                        foot = "${metrics.pipelineRepairCount} in repair",
-                        icon = Icons.Default.Build,
-                        accent = Color(0xFFD97706),
-                        containerColor = Color(0xFFFFFBEB),
-                        onClick = { onNavigate(if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OverviewPipelineCard(
-                        title = "Cash Receivable",
-                        subtitle = "Pending Dues",
-                        value = if (canViewDues) Formatters.currency(metrics.receivableDues) else "Restricted",
-                        foot = "Open dues",
-                        icon = Icons.Default.CallReceived,
-                        accent = if (metrics.receivableDues > 0.0) Color(0xFFE11D48) else Color(0xFF059669),
-                        containerColor = if (metrics.receivableDues > 0.0) Color(0xFFFFF1F2) else Color(0xFFF8FAFC),
-                        onClick = {
-                            if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) ||
-                                activeRole.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.VIEW)
-                            ) {
-                                onNavigate(Routes.DUES)
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val isWide = maxWidth >= 600.dp
+                if (isWide) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OverviewPipelineCard(
+                            title = "Total Sales",
+                            subtitle = "Revenue",
+                            value = if (canViewSelling) Formatters.currency(salesVal) else "$soldCount Sold",
+                            foot = "$soldCount unit(s)",
+                            icon = Icons.Default.ShoppingBag,
+                            accent = Color(0xFF134E35),
+                            containerColor = Color(0xFFECFDF5),
+                            onClick = { onNavigate(Routes.SOLD) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OverviewPipelineCard(
+                            title = "Total Buy",
+                            subtitle = "Purchases",
+                            value = if (canViewPurchase && !isSeller) Formatters.currency(buyVal) else "$buyCount Bought",
+                            foot = "$buyCount unit(s)",
+                            icon = Icons.Default.Inventory2,
+                            accent = Color(0xFF0D9488),
+                            containerColor = Color(0xFFF0FDFA),
+                            onClick = { onNavigate(Routes.BUY_PHONE) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OverviewPipelineCard(
+                            title = "Pipeline Value",
+                            subtitle = "Under Repair",
+                            value = if (canViewPurchase && !isSeller) Formatters.currency(metrics.pipelineRepairValue)
+                            else "${metrics.pipelineRepairCount} Units",
+                            foot = "${metrics.pipelineRepairCount} in repair",
+                            icon = Icons.Default.Build,
+                            accent = Color(0xFFD97706),
+                            containerColor = Color(0xFFFFFBEB),
+                            onClick = { onNavigate(if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OverviewPipelineCard(
+                            title = "Cash Receivable",
+                            subtitle = "Pending Dues",
+                            value = if (canViewDues) Formatters.currency(metrics.receivableDues) else "Restricted",
+                            foot = "Open dues",
+                            icon = Icons.Default.CallReceived,
+                            accent = if (metrics.receivableDues > 0.0) Color(0xFFE11D48) else Color(0xFF059669),
+                            containerColor = if (metrics.receivableDues > 0.0) Color(0xFFFFF1F2) else Color(0xFFF8FAFC),
+                            onClick = {
+                                if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) ||
+                                    activeRole.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.VIEW)
+                                ) {
+                                    onNavigate(Routes.DUES)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OverviewPipelineCard(
+                                title = "Total Sales",
+                                subtitle = "Revenue",
+                                value = if (canViewSelling) Formatters.currency(salesVal) else "$soldCount Sold",
+                                foot = "$soldCount unit(s)",
+                                icon = Icons.Default.ShoppingBag,
+                                accent = Color(0xFF134E35),
+                                containerColor = Color(0xFFECFDF5),
+                                onClick = { onNavigate(Routes.SOLD) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            OverviewPipelineCard(
+                                title = "Total Buy",
+                                subtitle = "Purchases",
+                                value = if (canViewPurchase && !isSeller) Formatters.currency(buyVal) else "$buyCount Bought",
+                                foot = "$buyCount unit(s)",
+                                icon = Icons.Default.Inventory2,
+                                accent = Color(0xFF0D9488),
+                                containerColor = Color(0xFFF0FDFA),
+                                onClick = { onNavigate(Routes.BUY_PHONE) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OverviewPipelineCard(
+                                title = "Pipeline Value",
+                                subtitle = "Under Repair",
+                                value = if (canViewPurchase && !isSeller) Formatters.currency(metrics.pipelineRepairValue)
+                                else "${metrics.pipelineRepairCount} Units",
+                                foot = "${metrics.pipelineRepairCount} in repair",
+                                icon = Icons.Default.Build,
+                                accent = Color(0xFFD97706),
+                                containerColor = Color(0xFFFFFBEB),
+                                onClick = { onNavigate(if (isSeller) Routes.READY_STOCK else Routes.OVERALL_STOCK) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            OverviewPipelineCard(
+                                title = "Cash Receivable",
+                                subtitle = "Pending Dues",
+                                value = if (canViewDues) Formatters.currency(metrics.receivableDues) else "Restricted",
+                                foot = "Open dues",
+                                icon = Icons.Default.CallReceived,
+                                accent = if (metrics.receivableDues > 0.0) Color(0xFFE11D48) else Color(0xFF059669),
+                                containerColor = if (metrics.receivableDues > 0.0) Color(0xFFFFF1F2) else Color(0xFFF8FAFC),
+                                onClick = {
+                                    if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) ||
+                                        activeRole.hasModulePermission(AppModuleKey.PARTIAL_DUE_PAYMENTS, PermissionAction.VIEW)
+                                    ) {
+                                        onNavigate(Routes.DUES)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 
-            // QUICK TRADE — Signature 4-Way Trade Matrix (BUY IN & SELL OUT)
+            // QUICK TRADE — Select workflow (Featured Hero Card + 7 Operational Tools Grid + Sell Out)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -325,52 +392,121 @@ fun DashboardScreen(
                 )
             }
 
-            // 1. BUY IN Matrix Card
-            if (canBuy || canDealerBuy) {
+            // Featured Hero Card: Guess Buyback & Phone check
+            if (canGuessBuyback || canPhoneCheck) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            onNavigate(if (canGuessBuyback) Routes.BUYBACK_CALC else Routes.DIAGNOSTICS)
+                        },
                     shape = RoundedCornerShape(18.dp),
-                    color = Color.White,
-                    shadowElevation = 2.dp
+                    shadowElevation = 3.dp
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Brush.horizontalGradient(listOf(NavyTop, Color(0xFF134E35))))
+                            .padding(16.dp)
+                    ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF10B981)))
-                            Text("BUY IN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = Color(0xFF047857))
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (canBuy) {
-                                TradeMatrixTile(
-                                    title = "Buy",
-                                    subtitle = "Customer KYC",
-                                    icon = Icons.Default.PersonAdd,
-                                    containerColor = BuyCustomerBg,
-                                    iconBg = Color(0xFF10B981),
-                                    onClick = { onNavigate(Routes.BUY_PHONE) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .background(GlassCardBg, RoundedCornerShape(12.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.FactCheck, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(24.dp))
+                                }
+                                Column {
+                                    Text(
+                                        "Guess Buyback & Phone check",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        "Assess Phone Health • 13-point test & AI valuation",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFCBD5E1)
+                                    )
+                                }
                             }
-                            if (canDealerBuy || !isSeller) {
-                                TradeMatrixTile(
-                                    title = "Dealer Buy",
-                                    subtitle = "Bulk B2B",
-                                    icon = Icons.Default.LocalShipping,
-                                    containerColor = BuyDealerBg,
-                                    iconBg = Color(0xFF0D9488),
-                                    enabled = canDealerBuy,
-                                    onClick = { onNavigate(Routes.DEALER_BUY) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color.White)
+                        }
+                    }
+                }
+            }
+
+            // Remaining 7 Operational Tools (Responsive Grid: 2 cols mobile, 3 tablet, 4 desktop)
+            val operationalTools = buildList {
+                if (canBuy) {
+                    add(Triple("Buy", "Customer KYC", Triple(Icons.Default.PersonAdd, BuyCustomerBg, Color(0xFF10B981))) to Routes.BUY_PHONE)
+                }
+                if (canDealerBuy) {
+                    add(Triple("Dealer Buy", "Bulk B2B", Triple(Icons.Default.LocalShipping, BuyDealerBg, Color(0xFF0D9488))) to Routes.DEALER_BUY)
+                }
+                if (canViewInventory || canShareStock) {
+                    add(Triple("Ready to Sell & Share", "Customer catalog", Triple(Icons.Default.Share, Color(0xFFECFDF5), Color(0xFF059669))) to Routes.READY_STOCK)
+                }
+                if (canViewInventory && !isSeller) {
+                    add(Triple("Inventory Management", "Master ledger", Triple(Icons.Default.Smartphone, Color(0xFFF0FDFA), Color(0xFF0F766E))) to Routes.OVERALL_STOCK)
+                }
+                if (canEditInventory && !isSeller) {
+                    add(Triple("Dealer Phone Grading", "Grades & refurb", Triple(Icons.Default.Grade, Color(0xFFFFFBEB), Color(0xFFD97706))) to Routes.DEALER_GRADING)
+                    add(Triple("Stock Audit", "Shelf IMEI scan", Triple(Icons.Default.QrCodeScanner, Color(0xFFF1F5F9), Color(0xFF0F172A))) to Routes.STOCK_AUDIT)
+                }
+                if (canTxnHistory) {
+                    add(Triple("Transaction History", "Sales & purchases", Triple(Icons.Default.ReceiptLong, Color(0xFFEEF2FF), Color(0xFF4F46E5))) to Routes.SALES_HISTORY)
+                }
+            }
+
+            if (operationalTools.isNotEmpty()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val cols = when {
+                        maxWidth >= 840.dp -> 4
+                        maxWidth >= 600.dp -> 3
+                        else -> 2
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        operationalTools.chunked(cols).forEach { rowTools ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowTools.forEach { (meta, route) ->
+                                    val (title, subtitle, visual) = meta
+                                    val (icon, bg, iconBg) = visual
+                                    TradeMatrixTile(
+                                        title = title,
+                                        subtitle = subtitle,
+                                        icon = icon,
+                                        containerColor = bg,
+                                        iconBg = iconBg,
+                                        onClick = { onNavigate(route) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(cols - rowTools.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 2. SELL OUT Matrix Card
+            // SELL OUT Matrix Card (Retail POS & B2B Dealer Sell)
             if (canSell) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -510,10 +646,10 @@ private fun TradeMatrixTile(
             }
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.ExtraBold,
                 color = if (enabled) MobiColors.TextPrimary else Color(0xFF94A3B8),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(

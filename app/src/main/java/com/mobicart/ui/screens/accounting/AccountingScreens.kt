@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.mobicart.data.model.*
+import com.mobicart.ui.components.DataTableColumn
 import com.mobicart.ui.components.DateFilterBar
 import com.mobicart.ui.components.DateFilterState
 import com.mobicart.ui.components.DateRangePreset
@@ -29,6 +30,9 @@ import com.mobicart.ui.components.FullScreenPhotoDialog
 import com.mobicart.ui.components.PhotoGalleryStrip
 import com.mobicart.ui.components.ReusableDateField
 import com.mobicart.ui.components.ReusableDateTimeField
+import com.mobicart.ui.components.StandardDataTable
+import com.mobicart.ui.components.StatusBadge
+import com.mobicart.ui.components.TableCellText
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
 import com.mobicart.util.Formatters
@@ -537,29 +541,33 @@ fun PendingItemsScreen(vm: MobiCartViewModel) {
         }
         Spacer(Modifier.height(8.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(filtered, key = { it.id }) { item ->
-                ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(item.category, style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning, fontWeight = FontWeight.Bold)
-                            Text(item.deviceTitle, fontWeight = FontWeight.Bold)
-                            Text(item.description, style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
-                            if (item.estimatedCost > 0) {
-                                Text("Est. Cost: ${Formatters.currency(item.estimatedCost)}", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        FilledTonalButton(onClick = { vm.resolvePendingItem(item) }) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Resolve")
-                        }
-                    }
-                }
+        val pendingCols = remember {
+            listOf(
+                DataTableColumn("cat", "Category", 120.dp, sortable = false),
+                DataTableColumn("device", "Device Name", 160.dp, sortable = false),
+                DataTableColumn("imei", "IMEI", 130.dp, sortable = false),
+                DataTableColumn("desc", "Issue / Missing Item", 190.dp, sortable = false),
+                DataTableColumn("cost", "Est. Cost", 100.dp, sortable = false, alignEnd = true),
+                DataTableColumn("actions", "Action", 115.dp, sortable = false)
+            )
+        }
+        StandardDataTable(
+            items = filtered,
+            columns = pendingCols,
+            keySelector = { it.id },
+            modifier = Modifier.weight(1f)
+        ) { item, col ->
+            when (col.id) {
+                "cat" -> TableCellText(item.category, bold = true, color = MobiColors.AmberWarning)
+                "device" -> TableCellText(item.deviceTitle, bold = true)
+                "imei" -> TableCellText(item.imei.ifBlank { "-" }, tabular = true)
+                "desc" -> TableCellText(item.description, maxLines = 2)
+                "cost" -> TableCellText(if (item.estimatedCost > 0) Formatters.currency(item.estimatedCost) else "-", tabular = true)
+                "actions" -> FilledTonalButton(
+                    onClick = { vm.resolvePendingItem(item) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 36.dp)
+                ) { Text("Resolve", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) }
             }
         }
     }
@@ -645,58 +653,56 @@ fun KycManagementScreen(vm: MobiCartViewModel) {
         )
         Spacer(Modifier.height(10.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(kycDevices, key = { it.id }) { dev ->
-                val subDate = if (dev.kycSubmittedAt > 0L) dev.kycSubmittedAt else dev.purchasedAt
-                ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(dev.customerName.ifBlank { "Walk-in Customer" }, fontWeight = FontWeight.Bold)
-                            Surface(
-                                color = if (dev.kycComplete) MobiColors.EmeraldSuccess.copy(alpha = 0.14f) else MobiColors.RoseDanger.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    if (dev.kycComplete) "KYC Verified" else "KYC Incomplete",
-                                    color = if (dev.kycComplete) MobiColors.EmeraldSuccess else MobiColors.RoseDanger,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        Text("${dev.displayTitle()} • IMEI: ${dev.imei}", style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            "Phone: ${dev.customerPhone} • ${dev.kycDocType}: ${dev.kycDocNumber.ifBlank { "Not entered" }} • Submitted: ${Formatters.date(subDate)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MobiColors.TextMuted
-                        )
-                        val combinedUrls = (dev.kycImageUrls.orEmpty() + dev.devicePhotoUrls.orEmpty() + listOfNotNull(dev.sellerSignatureUrl.takeIf { it.isNotBlank() }))
-                            .filter { it.isNotBlank() }
-                        if (combinedUrls.isNotEmpty()) {
-                            PhotoGalleryStrip(
-                                label = "KYC & Device Photos",
-                                urls = combinedUrls,
-                                emptyMessage = "",
-                                onPhotoTap = { url, title ->
-                                    zoomedKycPhoto = Triple(url, "${dev.customerName.ifBlank { "KYC" }} • $title", combinedUrls)
-                                }
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!dev.kycComplete && canEditKyc) {
-                                TextButton(onClick = {
-                                    vm.updateDevice(dev.copy(kycComplete = true), "KYC marked verified", AppModuleKey.KYC_REGISTER)
-                                }) { Text("Mark KYC Complete") }
-                            }
-                            if (canCreateReminder) {
-                                TextButton(onClick = { scheduleKycDevice = dev }) { Text("Schedule Follow-up") }
-                            }
-                        }
+        val kycCols = remember(canEditKyc, canCreateReminder) {
+            listOf(
+                DataTableColumn("customer", "Seller / Customer", 145.dp, sortable = false),
+                DataTableColumn("phone", "Phone", 115.dp, sortable = false),
+                DataTableColumn("device", "Device Name", 160.dp, sortable = false),
+                DataTableColumn("imei", "IMEI", 135.dp, sortable = false),
+                DataTableColumn("idDoc", "KYC ID", 145.dp, sortable = false),
+                DataTableColumn("status", "KYC Status", 115.dp, sortable = false),
+                DataTableColumn("date", "Submitted", 105.dp, sortable = false),
+                DataTableColumn("actions", "Actions", 230.dp, sortable = false)
+            )
+        }
+        StandardDataTable(
+            items = kycDevices,
+            columns = kycCols,
+            keySelector = { it.id },
+            modifier = Modifier.weight(1f)
+        ) { dev, col ->
+            val subDate = if (dev.kycSubmittedAt > 0L) dev.kycSubmittedAt else dev.purchasedAt
+            val combinedUrls = (dev.kycImageUrls.orEmpty() + dev.devicePhotoUrls.orEmpty() + listOfNotNull(dev.sellerSignatureUrl.takeIf { it.isNotBlank() }))
+                .filter { it.isNotBlank() }
+            when (col.id) {
+                "customer" -> TableCellText(dev.customerName.ifBlank { "Walk-in" }, bold = true)
+                "phone" -> TableCellText(dev.customerPhone.ifBlank { "-" }, tabular = true)
+                "device" -> TableCellText(dev.displayTitle())
+                "imei" -> TableCellText(dev.imei, tabular = true)
+                "idDoc" -> TableCellText("${dev.kycDocType}: ${dev.kycDocNumber.ifBlank { "-" }}")
+                "status" -> StatusBadge(if (dev.kycComplete) "KYC Verified" else "Pending")
+                "date" -> TableCellText(Formatters.date(subDate), tabular = true, color = MobiColors.TextMuted)
+                "actions" -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (combinedUrls.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { zoomedKycPhoto = Triple(combinedUrls.first(), dev.customerName.ifBlank { "KYC" }, combinedUrls) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) { Text("Photos (${combinedUrls.size})", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) }
+                    }
+                    if (!dev.kycComplete && canEditKyc) {
+                        FilledTonalButton(
+                            onClick = { vm.updateDevice(dev.copy(kycComplete = true), "KYC marked verified", AppModuleKey.KYC_REGISTER) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) { Text("Verify", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) }
+                    }
+                    if (canCreateReminder) {
+                        TextButton(
+                            onClick = { scheduleKycDevice = dev },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) { Text("Follow-up", maxLines = 1, softWrap = false) }
                     }
                 }
             }

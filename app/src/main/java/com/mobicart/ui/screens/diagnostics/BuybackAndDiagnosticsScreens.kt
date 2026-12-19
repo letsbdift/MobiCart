@@ -1,6 +1,9 @@
 package com.mobicart.ui.screens.diagnostics
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mobicart.data.model.*
 import com.mobicart.ui.components.DropdownField
@@ -18,8 +22,9 @@ import com.mobicart.ui.components.ImeiScannerDialog
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
 
-private const val MODE_NEW_BUYBACK = "Assess New Device (Buyback)"
+private const val MODE_HEALTH_BUYBACK = "Assess Phone Health"
 private const val MODE_EXISTING_STOCK = "Diagnose Existing Stock"
+private const val OPTION_OTHER_UNLISTED = "Other / Unlisted Model"
 
 @Composable
 fun BuybackCalculatorScreen(
@@ -64,22 +69,54 @@ fun UnifiedBuybackCheckScreen(
     val canBuyPhone = activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.VIEW)
 
     var selectedMode by remember(initialExistingStockMode) {
-        mutableStateOf(if (initialExistingStockMode) MODE_EXISTING_STOCK else MODE_NEW_BUYBACK)
+        mutableStateOf(if (initialExistingStockMode) MODE_EXISTING_STOCK else MODE_HEALTH_BUYBACK)
     }
 
-    // Mode 1: Assess New Device before Purchase
-    val modelLabels = remember(tacSpecs) {
-        (tacSpecs + TacCatalog.builtInSpecs)
-            .distinctBy { "${it.brand} ${it.model} ${it.storage}" }
-            .map { "${it.brand} ${it.model} (${it.storage})" }
+    // Mode 1: Assess Phone Health (Guess Buyback)
+    val allCatalogSpecs = remember(tacSpecs) {
+        (tacSpecs + TacCatalog.builtInSpecs).distinctBy { "${it.brand} ${it.model} ${it.storage}" }
     }
     var imei by remember { mutableStateOf("") }
-    var selectedSpec by remember { mutableStateOf(TacCatalog.builtInSpecs.first()) }
+    var unmatchedImeiNotice by remember { mutableStateOf<String?>(null) }
+    var selectedSpec by remember { mutableStateOf<TacSpec?>(TacCatalog.builtInSpecs.firstOrNull()) }
+    var isOtherUnlisted by remember { mutableStateOf(false) }
+    var customBrand by remember { mutableStateOf(TacCatalog.brands.firstOrNull() ?: "Samsung") }
+    var customModelName by remember { mutableStateOf("") }
+    var customStorageRam by remember { mutableStateOf("8 GB / 128 GB") }
+    var showModelPickerDialog by remember { mutableStateOf(false) }
+
     var conditionGrade by remember { mutableStateOf(DeviceGrade.A) }
     var ageBracket by remember { mutableStateOf("6-12 Months (-10%)") }
     var hasBox by remember { mutableStateOf(true) }
     var hasCharger by remember { mutableStateOf(true) }
     var hasBill by remember { mutableStateOf(false) }
+
+    fun handleImeiInput(raw: String) {
+        val clean = raw.filter { it.isDigit() }.take(15)
+        imei = clean
+        if (clean.length >= 8) {
+            val found = TacCatalog.lookupByImei(clean, tacSpecs)
+            if (found != null) {
+                selectedSpec = found
+                isOtherUnlisted = false
+                unmatchedImeiNotice = null
+            } else {
+                unmatchedImeiNotice = "IMEI ($clean) not matched in reference catalog — search below or choose \"$OPTION_OTHER_UNLISTED\"."
+            }
+        } else {
+            unmatchedImeiNotice = null
+        }
+    }
+
+    val resolvedBrand = if (isOtherUnlisted) customBrand.trim().ifBlank { "Custom" } else (selectedSpec?.brand ?: "")
+    val resolvedModel = if (isOtherUnlisted) customModelName.trim() else (selectedSpec?.model ?: "")
+    val resolvedStorageRam = if (isOtherUnlisted) {
+        customStorageRam.trim().ifBlank { "Standard" }
+    } else {
+        "${selectedSpec?.ram ?: "8 GB"}/${selectedSpec?.storage ?: "128 GB"}"
+    }
+    val resolvedDisplayTitle = listOf(resolvedBrand, resolvedModel).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Custom Device" }
+    val isCustomModelMissingName = isOtherUnlisted && customModelName.trim().isBlank()
 
     // Mode 2: Existing Stock Selection
     val inspectable = remember(devices) { devices.filter { it.status != DeviceStatus.SOLD } }
@@ -91,7 +128,7 @@ fun UnifiedBuybackCheckScreen(
     }
     val selectedDevice = inspectable.firstOrNull { it.id == selectedDeviceId } ?: inspectable.firstOrNull()
 
-    // Shared 13-Point Diagnostic Checklist State (drives both Existing Stock saves & New Buyback assessment)
+    // Shared 13-Point Diagnostic Checklist State
     var newDeviceReport by remember {
         mutableStateOf(DiagnosticReport(technicianName = currentUser?.name ?: "Technician"))
     }
@@ -123,17 +160,118 @@ fun UnifiedBuybackCheckScreen(
                         vm.showMessage("IMEI not found in active stock")
                     }
                 } else {
-                    imei = scanned
+                    handleImeiInput(scanned)
                     val found = TacCatalog.lookupByImei(scanned, tacSpecs)
                     if (found != null) {
-                        selectedSpec = found
                         vm.showMessage("Loaded ${found.brand} ${found.model}")
                     } else {
-                        vm.showMessage("TAC not found in catalog — select model below")
+                        vm.showMessage("IMEI retained — select model or Other / Unlisted Model")
                     }
                 }
             },
             onDismiss = { showScanner = false }
+        )
+    }
+
+    // Searchable Reference Model Picker Dialog with pinned "Other / Unlisted Model"
+    if (showModelPickerDialog) {
+        var modelSearch by remember { mutableStateOf("") }
+        val filteredSpecs = remember(allCatalogSpecs, modelSearch) {
+            val q = modelSearch.trim().lowercase()
+            if (q.isBlank()) allCatalogSpecs
+            else allCatalogSpecs.filter {
+                it.brand.lowercase().contains(q) ||
+                    it.model.lowercase().contains(q) ||
+                    it.storage.lowercase().contains(q) ||
+                    it.ram.lowercase().contains(q)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showModelPickerDialog = false },
+            title = { Text("Select Reference Model", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = modelSearch,
+                        onValueChange = { modelSearch = it },
+                        placeholder = { Text("Search brand, model, or storage...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(modifier = Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                        if (filteredSpecs.isEmpty()) {
+                            item {
+                                Text(
+                                    "No catalog match for \"$modelSearch\". Use Other / Unlisted Model below.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MobiColors.TextMuted,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            }
+                        } else {
+                            items(filteredSpecs, key = { "${it.brand}-${it.model}-${it.storage}-${it.tac}" }) { spec ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedSpec = spec
+                                            isOtherUnlisted = false
+                                            showModelPickerDialog = false
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${spec.brand} ${spec.model} (${spec.storage})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (!isOtherUnlisted && selectedSpec == spec) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (!isOtherUnlisted && selectedSpec == spec) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MobiColors.EmeraldSuccess, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                HorizontalDivider(color = androidx.compose.ui.graphics.Color(0xFFE2E8F0))
+                            }
+                        }
+                        // Pinned Other / Unlisted Model at bottom (always visible & on 0 results)
+                        item {
+                            Surface(
+                                color = MobiColors.IndigoPrimary.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .clickable {
+                                        isOtherUnlisted = true
+                                        showModelPickerDialog = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = MobiColors.IndigoPrimary, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        OPTION_OTHER_UNLISTED,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MobiColors.IndigoPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showModelPickerDialog = false }) { Text("Close") }
+            }
         )
     }
 
@@ -150,19 +288,19 @@ fun UnifiedBuybackCheckScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Buy back & Phone check", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Unified 13-point hardware test & AI valuation", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                Text("Guess Buyback & Phone check", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Assess Phone Health • 13-point check & Gemini AI offer", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
             }
             IconButton(onClick = { showScanner = true }) {
                 Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan IMEI", tint = MobiColors.IndigoPrimary)
             }
         }
 
-        // Unified Workflow Selector Dropdown (New Intake vs Existing Stock)
+        // Inspection Mode renamed to "Assess Phone Health"
         DropdownField(
-            label = "Inspection Mode",
+            label = "Assess Phone Health",
             selected = selectedMode,
-            options = listOf(MODE_NEW_BUYBACK, MODE_EXISTING_STOCK),
+            options = listOf(MODE_HEALTH_BUYBACK, MODE_EXISTING_STOCK),
             onSelected = { selectedMode = it },
             modifier = Modifier.fillMaxWidth()
         )
@@ -171,7 +309,7 @@ fun UnifiedBuybackCheckScreen(
             if (inspectable.isEmpty()) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "No active stock devices available. Switch to \"$MODE_NEW_BUYBACK\" to assess a new intake.",
+                        "No active stock devices available. Switch to \"$MODE_HEALTH_BUYBACK\" to assess a new intake.",
                         modifier = Modifier.padding(16.dp),
                         color = MobiColors.TextMuted
                     )
@@ -192,22 +330,85 @@ fun UnifiedBuybackCheckScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = imei,
-                        onValueChange = { imei = it.filter { c -> c.isDigit() }.take(15) },
+                        onValueChange = { handleImeiInput(it) },
                         label = { Text("IMEI Number (Optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    DropdownField(
-                        label = "Select Reference Model",
-                        selected = "${selectedSpec.brand} ${selectedSpec.model} (${selectedSpec.storage})",
-                        options = modelLabels,
-                        onSelected = { label ->
-                            val found = (tacSpecs + TacCatalog.builtInSpecs).firstOrNull {
-                                "${it.brand} ${it.model} (${it.storage})" == label
+
+                    // Searchable Select Reference Model Picker
+                    OutlinedTextField(
+                        value = if (isOtherUnlisted) OPTION_OTHER_UNLISTED else "${selectedSpec?.brand ?: ""} ${selectedSpec?.model ?: ""} (${selectedSpec?.storage ?: ""})",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Select Reference Model") },
+                        trailingIcon = {
+                            IconButton(onClick = { showModelPickerDialog = true }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search Model")
                             }
-                            if (found != null) selectedSpec = found
-                        }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showModelPickerDialog = true }
                     )
+                    TextButton(
+                        onClick = { showModelPickerDialog = true },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text("Search Reference Model or Pick \"Other / Unlisted Model\"", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+
+                    if (!unmatchedImeiNotice.isNullOrBlank()) {
+                        Surface(
+                            color = MobiColors.AmberWarning.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                unmatchedImeiNotice!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = androidx.compose.ui.graphics.Color(0xFF92400E),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    // Inline Custom Model Fields when "Other / Unlisted Model" is chosen
+                    if (isOtherUnlisted) {
+                        Surface(
+                            color = androidx.compose.ui.graphics.Color(0xFFF8FAFC),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Unlisted Model Details", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MobiColors.IndigoPrimary)
+                                OutlinedTextField(
+                                    value = customBrand,
+                                    onValueChange = { customBrand = it },
+                                    label = { Text("Brand") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = customModelName,
+                                    onValueChange = { customModelName = it },
+                                    label = { Text("Model Name *") },
+                                    isError = customModelName.isBlank(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = customStorageRam,
+                                    onValueChange = { customStorageRam = it },
+                                    label = { Text("Storage / RAM (Optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DropdownField(
                             label = "Grade",
@@ -249,7 +450,7 @@ fun UnifiedBuybackCheckScreen(
         }
 
         // Integrated 13-Point Hardware Diagnostic Checklist (shared across both modes)
-        if (selectedMode == MODE_NEW_BUYBACK || inspectable.isNotEmpty()) {
+        if (selectedMode == MODE_HEALTH_BUYBACK || inspectable.isNotEmpty()) {
             ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
@@ -344,7 +545,6 @@ fun UnifiedBuybackCheckScreen(
                 }
             }
         } else {
-            // Exclusively Gemini AI Valuation powered by live 13-point diagnostics
             ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -352,7 +552,7 @@ fun UnifiedBuybackCheckScreen(
                         Text("Gemini AI Valuation Estimate", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        "${selectedSpec.brand} ${selectedSpec.model} (${selectedSpec.storage}) • $conditionGrade • ${activeReport.passedCount()}/13 Hardware OK",
+                        "$resolvedDisplayTitle ($resolvedStorageRam) • $conditionGrade • ${activeReport.passedCount()}/13 Hardware OK",
                         style = MaterialTheme.typography.bodySmall,
                         color = MobiColors.TextMuted
                     )
@@ -389,7 +589,7 @@ fun UnifiedBuybackCheckScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "Tap \"AI Valuation\" for a live Gemini offer factored with your 13-point check.",
+                                "Tap \"AI Valuation\" for a live Gemini offer factored with your 13-point health check.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MobiColors.TextMuted,
                                 modifier = Modifier.padding(12.dp)
@@ -399,7 +599,7 @@ fun UnifiedBuybackCheckScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            enabled = !isAiLoading,
+                            enabled = !isAiLoading && !isCustomModelMissingName,
                             onClick = {
                                 val r = activeReport
                                 val failedChecks = listOfNotNull(
@@ -412,9 +612,11 @@ fun UnifiedBuybackCheckScreen(
                                     if (!r.biometricsOk) "Biometrics" else null,
                                     if (!r.physicalFrameOk) "Frame" else null
                                 ).ifEmpty { listOf("None") }.joinToString(",")
-                                val summary = "${selectedSpec.brand} ${selectedSpec.model} (${selectedSpec.ram}/${selectedSpec.storage}), " +
-                                    "Grade=$conditionGrade, Age=$ageBracket, Box=$hasBox, Charger=$hasCharger, Bill=$hasBill, " +
-                                    "HardwarePassed=${r.passedCount()}/13, Battery=${r.batteryHealthPercent}%, FailedChecks=[$failedChecks]"
+                                val summary = "$resolvedDisplayTitle ($resolvedStorageRam), " +
+                                    "IMEI=${imei.ifBlank { "NotEntered" }}, Grade=$conditionGrade, Age=$ageBracket, " +
+                                    "Box=$hasBox, Charger=$hasCharger, Bill=$hasBill, " +
+                                    "HardwarePassed=${r.passedCount()}/13, ChargingPortOK=${r.chargingPortOk}, " +
+                                    "Battery=${r.batteryHealthPercent}%, FailedChecks=[$failedChecks]"
                                 vm.askGeminiBuyback(modelSummary = summary)
                             },
                             modifier = Modifier
@@ -427,17 +629,31 @@ fun UnifiedBuybackCheckScreen(
                         }
                         if (canBuyPhone) {
                             OutlinedButton(
+                                enabled = !isCustomModelMissingName,
                                 onClick = {
+                                    val parts = resolvedStorageRam.split("/").map { it.trim() }
+                                    val parsedRam = if (isOtherUnlisted) parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "8 GB" else (selectedSpec?.ram ?: "8 GB")
+                                    val parsedStorage = if (isOtherUnlisted) parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "128 GB" else (selectedSpec?.storage ?: "128 GB")
+                                    val handoffSpec = TacSpec(
+                                        tac = selectedSpec?.tac.orEmpty(),
+                                        brand = resolvedBrand,
+                                        model = resolvedModel,
+                                        ram = parsedRam,
+                                        storage = parsedStorage,
+                                        color = selectedSpec?.color ?: "Black",
+                                        baseBuybackPrice = if (isOtherUnlisted) 0.0 else (selectedSpec?.baseBuybackPrice ?: 0.0),
+                                        typicalRetailPrice = if (isOtherUnlisted) 0.0 else (selectedSpec?.typicalRetailPrice ?: 0.0)
+                                    )
                                     val draftQuote = BuybackQuote(
                                         imei = imei,
-                                        brand = selectedSpec.brand,
-                                        model = selectedSpec.model,
-                                        ram = selectedSpec.ram,
-                                        storage = selectedSpec.storage,
+                                        brand = resolvedBrand,
+                                        model = resolvedModel,
+                                        ram = parsedRam,
+                                        storage = parsedStorage,
                                         conditionGrade = conditionGrade
                                     )
                                     vm.setBuybackHandoff(
-                                        spec = selectedSpec,
+                                        spec = handoffSpec,
                                         offer = null,
                                         floorPrice = null,
                                         quote = draftQuote,
