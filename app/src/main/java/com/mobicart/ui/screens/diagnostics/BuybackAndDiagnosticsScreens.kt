@@ -22,7 +22,7 @@ import com.mobicart.ui.components.ImeiScannerDialog
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
 
-private const val MODE_HEALTH_BUYBACK = "Assess Phone Health"
+private const val MODE_HEALTH_BUYBACK = "Assess Phone Health & Buyback"
 private const val MODE_EXISTING_STOCK = "Diagnose Existing Stock"
 private const val OPTION_OTHER_UNLISTED = "Other / Unlisted Model"
 
@@ -288,17 +288,16 @@ fun UnifiedBuybackCheckScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Guess Buyback & Phone check", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Assess Phone Health • 13-point check & Gemini AI offer", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                Text("Assess Phone Health & Buyback", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("13-point diagnostics & Gemini AI offer", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
             }
             IconButton(onClick = { showScanner = true }) {
                 Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan IMEI", tint = MobiColors.IndigoPrimary)
             }
         }
 
-        // Inspection Mode renamed to "Assess Phone Health"
         DropdownField(
-            label = "Assess Phone Health",
+            label = "Inspection Mode",
             selected = selectedMode,
             options = listOf(MODE_HEALTH_BUYBACK, MODE_EXISTING_STOCK),
             onSelected = { selectedMode = it },

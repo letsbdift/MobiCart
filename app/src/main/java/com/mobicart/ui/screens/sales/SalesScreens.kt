@@ -1233,10 +1233,16 @@ fun SalesHistoryScreen(
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
             items(filtered, key = { it.id }) { txn ->
-                val dev = devices.firstOrNull { it.id == txn.deviceId || (txn.imei.isNotBlank() && it.imei == txn.imei) }
+                val imeiTokens = txn.imei.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                val dev = devices.firstOrNull {
+                    (txn.deviceId.isNotBlank() && it.id == txn.deviceId) ||
+                        (imeiTokens.isNotEmpty() && it.imei in imeiTokens)
+                }
                 val br = branches.firstOrNull { it.id == txn.branchId }
                 // Privacy: strictly intake Mobile Photographs only (exclude KYC / ID proof photos)
-                val devicePhotos = dev?.devicePhotoUrls.orEmpty().filter { it.isNotBlank() }
+                val devicePhotos = dev?.devicePhotoUrls.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+                val firstPhoto = devicePhotos.firstOrNull()
+                val thumbModel = firstPhoto?.let { rememberResolvedImageModel(it) }
 
                 ElevatedCard(
                     onClick = { if (dev != null) inspectDevice = dev },
@@ -1253,23 +1259,12 @@ fun SalesHistoryScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "${txn.invoiceNumber} • ${txn.type}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MobiColors.IndigoPrimary
-                                    )
-                                    Text(
-                                        Formatters.dateTime(txn.timestamp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MobiColors.TextMuted
-                                    )
-                                }
+                                Text(
+                                    "${txn.invoiceNumber} • ${txn.type}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MobiColors.IndigoPrimary
+                                )
                                 Text(txn.itemTitle, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     "${txn.partyName.ifBlank { "Walk-in" }} • IMEI: ${txn.imei.ifBlank { "-" }}",
@@ -1294,6 +1289,11 @@ fun SalesHistoryScreen(
                                         )
                                     }
                                 }
+                                Text(
+                                    Formatters.dateTime(txn.timestamp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MobiColors.TextMuted
+                                )
                             }
 
                             // Right-aligned 60x60dp Mobile Photo Thumbnail (vertically centered, +N badge, neutral fallback)
@@ -1314,9 +1314,9 @@ fun SalesHistoryScreen(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (devicePhotos.isNotEmpty()) {
+                                if (thumbModel != null) {
                                     SubcomposeAsyncImage(
-                                        model = devicePhotos.first(),
+                                        model = thumbModel,
                                         contentDescription = txn.itemTitle,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),

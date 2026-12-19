@@ -142,8 +142,6 @@ fun SoldPhonesScreen(
     var search by remember { mutableStateOf("") }
     var paymentFilter by remember { mutableStateOf("All") }
     var dateFilter by remember { mutableStateOf(DateFilterState(DateRangePreset.ALL)) }
-    var sortCol by remember { mutableStateOf<String?>("date") }
-    var sortAsc by remember { mutableStateOf(false) }
     var activeRecord by remember { mutableStateOf<SoldPhoneRecord?>(null) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
 
@@ -151,8 +149,8 @@ fun SoldPhonesScreen(
         buildSoldPhoneRecords(devices, transactions, ledgerEntries)
     }
 
-    val filteredRecords = remember(allSoldRecords, search, paymentFilter, dateFilter, sortCol, sortAsc) {
-        val base = allSoldRecords.filter { rec ->
+    val filteredRecords = remember(allSoldRecords, search, paymentFilter, dateFilter) {
+        allSoldRecords.filter { rec ->
             val dev = rec.device
             val txn = rec.saleTransaction
             val matchPay = paymentFilter == "All" || rec.resolvedPaymentStatus == paymentFilter
@@ -165,15 +163,6 @@ fun SoldPhonesScreen(
                 txn.invoiceNumber.contains(search, ignoreCase = true)
             matchPay && matchDate && matchQuery
         }
-        val cmp = when (sortCol) {
-            "name" -> compareBy<SoldPhoneRecord> { it.device.displayTitle().lowercase() }
-            "brand" -> compareBy<SoldPhoneRecord> { it.device.brand.lowercase() }
-            "imei" -> compareBy<SoldPhoneRecord> { it.device.imei }
-            "sell" -> compareBy<SoldPhoneRecord> { it.saleTransaction.amount }
-            "status" -> compareBy<SoldPhoneRecord> { it.resolvedPaymentStatus }
-            else -> compareBy<SoldPhoneRecord> { it.saleTransaction.timestamp }
-        }
-        if (sortAsc) base.sortedWith(cmp) else base.sortedWith(cmp.reversed())
     }
 
     previewPdf?.let { (uri, title) ->
@@ -237,71 +226,81 @@ fun SoldPhonesScreen(
                 Text("No sold phones matching filters.", color = MobiColors.TextMuted)
             }
         } else {
-            val soldCols = remember(canSeeSellingPrice, canSeeDues, isSeller) {
-                buildList {
-                    add(DataTableColumn("name", "Device Name", 170.dp))
-                    add(DataTableColumn("brand", "Brand", 95.dp))
-                    add(DataTableColumn("model", "Model", 120.dp, sortable = false))
-                    add(DataTableColumn("imei", "IMEI / Serial", 140.dp))
-                    add(DataTableColumn("customer", "Customer", 135.dp, sortable = false))
-                    if (!isSeller) add(DataTableColumn("buy", "Buy Price", 105.dp, sortable = false, alignEnd = true))
-                    if (canSeeSellingPrice) add(DataTableColumn("sell", "Selling Price", 115.dp, alignEnd = true))
-                    if (canSeeDues) add(DataTableColumn("due", "Due", 95.dp, sortable = false, alignEnd = true))
-                    add(DataTableColumn("status", "Status", 100.dp))
-                    add(DataTableColumn("date", "Sold Date", 105.dp))
-                    add(DataTableColumn("actions", "Actions", 168.dp, sortable = false))
-                }
-            }
-
-            StandardDataTable(
-                items = filteredRecords,
-                columns = soldCols,
-                sortColumnId = sortCol,
-                sortAscending = sortAsc,
-                onSortClick = { colId ->
-                    if (sortCol == colId) sortAsc = !sortAsc else {
-                        sortCol = colId
-                        sortAsc = true
-                    }
-                },
-                onRowClick = { activeRecord = it },
-                keySelector = { it.device.id.ifBlank { it.saleTransaction.id } },
-                modifier = Modifier.weight(1f)
-            ) { rec, col ->
-                val dev = rec.device
-                val txn = rec.saleTransaction
-                val branch = branches.firstOrNull { it.id == dev.branchId }
-                when (col.id) {
-                    "name" -> TableCellText(dev.displayTitle(), bold = true)
-                    "brand" -> TableCellText(dev.brand)
-                    "model" -> TableCellText(dev.model)
-                    "imei" -> TableCellText(dev.imei, tabular = true)
-                    "customer" -> TableCellText(txn.partyName)
-                    "buy" -> TableCellText(Formatters.currency(dev.totalCost()), tabular = true)
-                    "sell" -> TableCellText(Formatters.currency(txn.amount), bold = true, color = MobiColors.IndigoPrimary, tabular = true)
-                    "due" -> TableCellText(
-                        Formatters.currency(rec.outstandingDueAmount),
-                        bold = rec.outstandingDueAmount > 0.0,
-                        color = if (rec.outstandingDueAmount > 0.0) MobiColors.RoseDanger else MobiColors.EmeraldSuccess,
-                        tabular = true
-                    )
-                    "status" -> StatusBadge(rec.resolvedPaymentStatus)
-                    "date" -> TableCellText(Formatters.date(txn.timestamp), tabular = true, color = MobiColors.TextMuted)
-                    "actions" -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = { activeRecord = rec },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 36.dp)
-                        ) { Text("View", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) }
-                        FilledTonalButton(
-                            onClick = {
-                                DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, branch, isThermal80mm = false)
-                                    .onSuccess { uri -> previewPdf = uri to "Invoice ${txn.invoiceNumber}" }
-                                    .onFailure { vm.showMessage("Invoice error: ${it.message}") }
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 36.dp)
-                        ) { Text("Invoice", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold) }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(filteredRecords, key = { it.device.id.ifBlank { it.saleTransaction.id } }) { rec ->
+                    val dev = rec.device
+                    val txn = rec.saleTransaction
+                    val branch = branches.firstOrNull { it.id == dev.branchId }
+                    ElevatedCard(
+                        onClick = { activeRecord = rec },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(dev.displayTitle(), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    GradeBadge(dev.grade)
+                                    StatusBadge(rec.resolvedPaymentStatus)
+                                }
+                            }
+                            Text(
+                                "IMEI: ${dev.imei} • ${dev.ram}/${dev.storage} • ${vm.branchName(dev.branchId)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MobiColors.TextMuted
+                            )
+                            Text(
+                                "Sold to: ${txn.partyName} (${txn.partyPhone.ifBlank { "-" }}) • ${Formatters.date(txn.timestamp)}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    if (canSeeSellingPrice) {
+                                        Text(
+                                            "Sold: ${Formatters.currency(txn.amount)} (${txn.paymentMode})",
+                                            fontWeight = FontWeight.Bold,
+                                            color = MobiColors.IndigoPrimary
+                                        )
+                                    }
+                                    if (canSeeDues && rec.outstandingDueAmount > 0.0) {
+                                        Text(
+                                            "Due: ${Formatters.currency(rec.outstandingDueAmount)} | Paid: ${Formatters.currency(rec.totalPaidAmount)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MobiColors.RoseDanger,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    } else {
+                                        Text(
+                                            "Invoice: ${txn.invoiceNumber}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MobiColors.TextMuted
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    OutlinedButton(onClick = { activeRecord = rec }) {
+                                        Text("Details")
+                                    }
+                                    FilledTonalButton(onClick = {
+                                        DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, branch, isThermal80mm = false)
+                                            .onSuccess { uri -> previewPdf = uri to "Invoice ${txn.invoiceNumber}" }
+                                            .onFailure { vm.showMessage("Invoice error: ${it.message}") }
+                                    }) {
+                                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Invoice")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

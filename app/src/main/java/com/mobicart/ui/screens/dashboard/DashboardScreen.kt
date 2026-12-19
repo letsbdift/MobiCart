@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -392,7 +393,7 @@ fun DashboardScreen(
                 )
             }
 
-            // Featured Hero Card: Guess Buyback & Phone check
+            // Featured Card: Assess Phone Health & Buyback
             if (canGuessBuyback || canPhoneCheck) {
                 Surface(
                     modifier = Modifier
@@ -430,13 +431,13 @@ fun DashboardScreen(
                                 }
                                 Column {
                                     Text(
-                                        "Guess Buyback & Phone check",
+                                        "Assess Phone Health & Buyback",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White
                                     )
                                     Text(
-                                        "Assess Phone Health • 13-point test & AI valuation",
+                                        "13-point diagnostics, stock health & Gemini AI offer",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFFCBD5E1)
                                     )
@@ -448,100 +449,164 @@ fun DashboardScreen(
                 }
             }
 
-            // Remaining 7 Operational Tools (Responsive Grid: 2 cols mobile, 3 tablet, 4 desktop)
-            val operationalTools = buildList {
-                if (canBuy) {
-                    add(Triple("Buy", "Customer KYC", Triple(Icons.Default.PersonAdd, BuyCustomerBg, Color(0xFF10B981))) to Routes.BUY_PHONE)
-                }
-                if (canDealerBuy) {
-                    add(Triple("Dealer Buy", "Bulk B2B", Triple(Icons.Default.LocalShipping, BuyDealerBg, Color(0xFF0D9488))) to Routes.DEALER_BUY)
-                }
-                if (canViewInventory || canShareStock) {
-                    add(Triple("Ready to Sell & Share", "Customer catalog", Triple(Icons.Default.Share, Color(0xFFECFDF5), Color(0xFF059669))) to Routes.READY_STOCK)
-                }
-                if (canViewInventory && !isSeller) {
-                    add(Triple("Inventory Management", "Master ledger", Triple(Icons.Default.Smartphone, Color(0xFFF0FDFA), Color(0xFF0F766E))) to Routes.OVERALL_STOCK)
-                }
-                if (canEditInventory && !isSeller) {
-                    add(Triple("Dealer Phone Grading", "Grades & refurb", Triple(Icons.Default.Grade, Color(0xFFFFFBEB), Color(0xFFD97706))) to Routes.DEALER_GRADING)
-                    add(Triple("Stock Audit", "Shelf IMEI scan", Triple(Icons.Default.QrCodeScanner, Color(0xFFF1F5F9), Color(0xFF0F172A))) to Routes.STOCK_AUDIT)
-                }
-                if (canTxnHistory) {
-                    add(Triple("Transaction History", "Sales & purchases", Triple(Icons.Default.ReceiptLong, Color(0xFFEEF2FF), Color(0xFF4F46E5))) to Routes.SALES_HISTORY)
-                }
+            // Row 1: Buy & Dealer Buy (Side by side)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TradeMatrixTile(
+                    title = "Buy",
+                    subtitle = "Customer KYC",
+                    icon = Icons.Default.PersonAdd,
+                    containerColor = BuyCustomerBg,
+                    iconBg = Color(0xFF10B981),
+                    enabled = canBuy,
+                    onClick = { onNavigate(Routes.BUY_PHONE) },
+                    modifier = Modifier.weight(1f)
+                )
+                TradeMatrixTile(
+                    title = "Dealer Buy",
+                    subtitle = "Bulk B2B",
+                    icon = Icons.Default.LocalShipping,
+                    containerColor = BuyDealerBg,
+                    iconBg = Color(0xFF0D9488),
+                    enabled = canDealerBuy,
+                    onClick = { onNavigate(Routes.DEALER_BUY) },
+                    modifier = Modifier.weight(1f)
+                )
             }
 
-            if (operationalTools.isNotEmpty()) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val cols = when {
-                        maxWidth >= 840.dp -> 4
-                        maxWidth >= 600.dp -> 3
-                        else -> 2
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        operationalTools.chunked(cols).forEach { rowTools ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowTools.forEach { (meta, route) ->
-                                    val (title, subtitle, visual) = meta
-                                    val (icon, bg, iconBg) = visual
-                                    TradeMatrixTile(
-                                        title = title,
-                                        subtitle = subtitle,
-                                        icon = icon,
-                                        containerColor = bg,
-                                        iconBg = iconBg,
-                                        onClick = { onNavigate(route) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(cols - rowTools.size) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
+            // Row 2: Sell & Dealer Sell (Side by side)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TradeMatrixTile(
+                    title = "Sell",
+                    subtitle = "Retail POS",
+                    icon = Icons.Default.ShoppingBag,
+                    containerColor = SellCustomerBg,
+                    iconBg = Color(0xFF4F46E5),
+                    enabled = canSell,
+                    onClick = { onNavigate("${Routes.SELL_PHONE}?saleChannel=Customer") },
+                    modifier = Modifier.weight(1f)
+                )
+                TradeMatrixTile(
+                    title = "Dealer Sell",
+                    subtitle = "B2B Lot",
+                    icon = Icons.Default.Inventory,
+                    containerColor = SellDealerBg,
+                    iconBg = Color(0xFF0F172A),
+                    enabled = canSell,
+                    onClick = { onNavigate("${Routes.SELL_PHONE}?saleChannel=Dealer") },
+                    modifier = Modifier.weight(1f)
+                )
             }
 
-            // SELL OUT Matrix Card (Retail POS & B2B Dealer Sell)
-            if (canSell) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color.White,
-                    shadowElevation = 2.dp
+            // Row 3: Inventory & Management Shortcuts (Unified Square-Shaped 2x2 Section)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = Color.White,
+                shadowElevation = 2.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Inventory & Management",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MobiColors.TextPrimary
+                        )
+                        Text(
+                            "4 quick actions",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MobiColors.TextMuted
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        InventoryQuadrantTile(
+                            title = "Ready to Sell",
+                            subtitle = "Catalog & Share",
+                            icon = Icons.Default.Share,
+                            containerColor = Color(0xFFECFDF5),
+                            iconBg = Color(0xFF059669),
+                            enabled = canViewInventory || canShareStock,
+                            onClick = { onNavigate(Routes.READY_STOCK) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        InventoryQuadrantTile(
+                            title = "Inventory Management",
+                            subtitle = "Master ledger",
+                            icon = Icons.Default.Smartphone,
+                            containerColor = Color(0xFFF0FDFA),
+                            iconBg = Color(0xFF0F766E),
+                            enabled = canViewInventory && !isSeller,
+                            onClick = { onNavigate(Routes.OVERALL_STOCK) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        InventoryQuadrantTile(
+                            title = "Dealer Phone Grading",
+                            subtitle = "Grades & refurb",
+                            icon = Icons.Default.Grade,
+                            containerColor = Color(0xFFFFFBEB),
+                            iconBg = Color(0xFFD97706),
+                            enabled = canEditInventory && !isSeller,
+                            onClick = { onNavigate(Routes.DEALER_GRADING) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        InventoryQuadrantTile(
+                            title = "Stock Audit",
+                            subtitle = "Shelf IMEI scan",
+                            icon = Icons.Default.QrCodeScanner,
+                            containerColor = Color(0xFFEEF2FF),
+                            iconBg = Color(0xFF0F172A),
+                            enabled = canEditInventory && !isSeller,
+                            onClick = { onNavigate(Routes.STOCK_AUDIT) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            if (canTxnHistory) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onNavigate(Routes.SALES_HISTORY) },
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    shadowElevation = 1.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4F46E5)))
-                            Text("SELL OUT", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = Color(0xFF4338CA))
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(Color(0xFFEEF2FF), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.ReceiptLong, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(20.dp))
+                            }
+                            Column {
+                                Text("Transaction History", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold)
+                                Text("View sales, purchases & photo log", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
+                            }
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TradeMatrixTile(
-                                title = "Sell",
-                                subtitle = "Retail POS",
-                                icon = Icons.Default.ShoppingBag,
-                                containerColor = SellCustomerBg,
-                                iconBg = Color(0xFF4F46E5),
-                                onClick = { onNavigate("${Routes.SELL_PHONE}?saleChannel=Customer") },
-                                modifier = Modifier.weight(1f)
-                            )
-                            TradeMatrixTile(
-                                title = "Dealer Sell",
-                                subtitle = "B2B Lot",
-                                icon = Icons.Default.Inventory,
-                                containerColor = SellDealerBg,
-                                iconBg = Color(0xFF0F172A),
-                                onClick = { onNavigate("${Routes.SELL_PHONE}?saleChannel=Dealer") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MobiColors.TextMuted)
                     }
                 }
             }
@@ -657,6 +722,60 @@ private fun TradeMatrixTile(
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
                 color = MobiColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun InventoryQuadrantTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    containerColor: Color,
+    iconBg: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .heightIn(min = 108.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = if (enabled) containerColor else Color(0xFFF1F5F9)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .background(if (enabled) iconBg else Color(0xFFCBD5E1), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (enabled) MobiColors.TextPrimary else Color(0xFF94A3B8),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MobiColors.TextMuted,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

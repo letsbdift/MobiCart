@@ -170,7 +170,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
             if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW) ||
                 activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
             ) {
-                add(NavEntry(Routes.BUYBACK_CALC, "Guess Buyback & Phone check", Icons.Default.FactCheck))
+                add(NavEntry(Routes.BUYBACK_CALC, "Assess Phone Health & Buyback", Icons.Default.FactCheck))
             }
             if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR) ||
                 activeRole.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
@@ -421,7 +421,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW) ||
                             activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
                         ) {
-                            add(NavEntry(Routes.BUYBACK_CALC, "Guess Buyback & Phone check", Icons.Default.FactCheck))
+                            add(NavEntry(Routes.BUYBACK_CALC, "Assess Phone Health & Buyback", Icons.Default.FactCheck))
                         }
                     }
                 )
