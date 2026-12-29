@@ -72,4 +72,55 @@ open class StorageRepository @Inject constructor(
             Result.success(dataUri)
         }
     }
+
+    /**
+     * Uploads arbitrary documents, PDFs, signatures, CSVs, or backup files directly to Firebase Storage
+     * under mobicart/{folder}/{fileName}, while maintaining a local cache copy in Demo mode.
+     */
+    open suspend fun uploadFileBytes(
+        bytes: ByteArray,
+        folder: String,
+        fileName: String,
+        contentType: String = "application/octet-stream"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("File bytes cannot be empty"))
+        }
+        val safeFolder = folder.replace(Regex("[^a-zA-Z0-9_/-]"), "_").trim('/')
+        val dotIdx = fileName.lastIndexOf('.')
+        val base = (if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName)
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .take(40)
+            .ifBlank { "file" }
+        val ext = if (dotIdx > 0) fileName.substring(dotIdx).replace(Regex("[^a-zA-Z0-9.]"), "").take(12) else ""
+        val uniqueName = "${base}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}$ext"
+
+        val localUriString = try {
+            val dir = File(context.filesDir, "mobicart_media/$safeFolder").apply { mkdirs() }
+            val outFile = File(dir, uniqueName)
+            outFile.writeBytes(bytes)
+            Uri.fromFile(outFile).toString()
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Local document write failed", e)
+            return@withContext Result.failure(e)
+        }
+
+        if (BuildConfig.IS_DEMO) {
+            return@withContext Result.success(localUriString)
+        }
+
+        return@withContext try {
+            val storageRef = FirebaseStorage.getInstance().reference
+                .child("mobicart/$safeFolder/$uniqueName")
+            val metadata = StorageMetadata.Builder()
+                .setContentType(contentType.ifBlank { "application/octet-stream" })
+                .build()
+            storageRef.putBytes(bytes, metadata).await()
+            val url = storageRef.downloadUrl.await().toString()
+            Result.success(url)
+        } catch (e: Throwable) {
+            AppLogger.w(TAG, "Firebase Storage file upload failed (${e.message}); kept local copy", e)
+            Result.failure(e)
+        }
+    }
 }

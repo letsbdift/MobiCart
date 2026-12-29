@@ -1,6 +1,10 @@
 package com.mobicart.ui.screens.sales
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.SubcomposeAsyncImage
 import com.mobicart.data.model.*
 import com.mobicart.ui.components.*
@@ -33,6 +39,7 @@ import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
 import com.mobicart.util.DocumentExporter
 import com.mobicart.util.Formatters
+import kotlinx.coroutines.launch
 
 @Composable
 fun SellPhoneScreen(
@@ -136,6 +143,94 @@ fun SellPhoneScreen(
     var showScanner by remember { mutableStateOf(false) }
     var completedSale by remember { mutableStateOf<Pair<Transaction, PhoneDevice>?>(null) }
     var previewPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+
+    val scope = rememberCoroutineScope()
+    var salePhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var saleDocumentUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isUploadingSaleFiles by remember { mutableStateOf(false) }
+    var tempSaleCameraUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val saleCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = tempSaleCameraUri?.let { Uri.parse(it) }
+        if (success && uri != null) {
+            isUploadingSaleFiles = true
+            scope.launch {
+                vm.compressAndUploadImage(uri, "sales", selectedDevice?.imei?.ifBlank { "sale" } ?: "sale")
+                    .onSuccess { url ->
+                        salePhotoUrls = salePhotoUrls + url
+                        vm.showMessage("Sale photo saved to Firebase Storage")
+                    }
+                    .onFailure { vm.showMessage("Photo upload failed: ${it.message}") }
+                isUploadingSaleFiles = false
+            }
+        }
+    }
+
+    val saleCameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val uri = createTempCameraPhotoUri(context, "sale")
+            tempSaleCameraUri = uri.toString()
+            saleCameraLauncher.launch(uri)
+        } else {
+            vm.showMessage("Camera permission needed for handover photo.")
+        }
+    }
+
+    fun launchSaleCamera() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            val uri = createTempCameraPhotoUri(context, "sale")
+            tempSaleCameraUri = uri.toString()
+            saleCameraLauncher.launch(uri)
+        } else {
+            saleCameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val saleGalleryPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            isUploadingSaleFiles = true
+            scope.launch {
+                var added = 0
+                for (uri in uris) {
+                    vm.compressAndUploadImage(uri, "sales", selectedDevice?.imei?.ifBlank { "sale" } ?: "sale")
+                        .onSuccess { url ->
+                            salePhotoUrls = salePhotoUrls + url
+                            added++
+                        }
+                }
+                isUploadingSaleFiles = false
+                if (added > 0) vm.showMessage("Saved $added sale photo(s) to Firebase Storage")
+            }
+        }
+    }
+
+    val saleDocumentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            isUploadingSaleFiles = true
+            scope.launch {
+                var added = 0
+                for (uri in uris) {
+                    vm.uploadDocumentUri(uri, "sale_documents", selectedDevice?.imei?.ifBlank { "sale_doc" } ?: "sale_doc")
+                        .onSuccess { url ->
+                            saleDocumentUrls = saleDocumentUrls + url
+                            added++
+                        }
+                }
+                isUploadingSaleFiles = false
+                if (added > 0) vm.showMessage("Saved $added document(s) to Firebase Storage")
+            }
+        }
+    }
 
     previewPdf?.let { (uri, title) ->
         PdfPreviewDialog(pdfUri = uri, title = title, onDismiss = { previewPdf = null })
@@ -804,6 +899,45 @@ fun SellPhoneScreen(
                         }
                     }
                 }
+                HorizontalDivider()
+                Text("Handover Photos & Sale Documents", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        enabled = !isUploadingSaleFiles,
+                        onClick = { launchSaleCamera() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Camera")
+                    }
+                    OutlinedButton(
+                        enabled = !isUploadingSaleFiles,
+                        onClick = { saleGalleryPicker.launch("image/*") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Gallery")
+                    }
+                    OutlinedButton(
+                        enabled = !isUploadingSaleFiles,
+                        onClick = { saleDocumentPicker.launch("*/*") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("PDF/Doc")
+                    }
+                }
+                if (salePhotoUrls.isNotEmpty() || saleDocumentUrls.isNotEmpty()) {
+                    Text(
+                        "Saved to Storage: ${salePhotoUrls.size} photo(s), ${saleDocumentUrls.size} document(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MobiColors.EmeraldSuccess,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 if (canCreateReminder) {
                     HorizontalDivider()
                     Text("Transaction Reminders", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -921,10 +1055,19 @@ fun SellPhoneScreen(
                         gstNumber = gstText,
                         sellingDate = sellingDate,
                         soldToDealerId = selectedDealerId,
+                        salePhotoUrls = salePhotoUrls,
+                        saleDocumentUrls = saleDocumentUrls,
                         followUpAt = followUpAt,
                         reminders = saleReminders
                     ) { txn ->
-                        completedSale = txn to selectedLotDevices.first()
+                        val primaryLotDev = selectedLotDevices.first()
+                        val soldIds = selectedLotDevices.map { it.id }
+                        val br = branches.firstOrNull { it.id == txn.branchId }
+                        DocumentExporter.exportSaleInvoicePdf(context, txn, primaryLotDev, shopConfig, br, isThermal80mm = false)
+                            .onSuccess { pdfUri -> vm.uploadAndAttachSaleInvoicePdf(txn.id, soldIds, txn.invoiceNumber, pdfUri) }
+                        completedSale = txn to primaryLotDev
+                        salePhotoUrls = emptyList()
+                        saleDocumentUrls = emptyList()
                         selectedLotDeviceIds = emptySet()
                         lotUnitPrices = emptyMap()
                         discountText = "0"
@@ -957,10 +1100,17 @@ fun SellPhoneScreen(
                         sellingDate = sellingDate,
                         saleChannel = saleChannel,
                         soldToDealerId = "",
+                        salePhotoUrls = salePhotoUrls,
+                        saleDocumentUrls = saleDocumentUrls,
                         followUpAt = followUpAt,
                         reminders = saleReminders
                     ) { txn ->
+                        val br = branches.firstOrNull { it.id == txn.branchId }
+                        DocumentExporter.exportSaleInvoicePdf(context, txn, dev, shopConfig, br, isThermal80mm = false)
+                            .onSuccess { pdfUri -> vm.uploadAndAttachSaleInvoicePdf(txn.id, listOf(dev.id), txn.invoiceNumber, pdfUri) }
                         completedSale = txn to dev
+                        salePhotoUrls = emptyList()
+                        saleDocumentUrls = emptyList()
                         discountText = "0"
                         cashSplitText = ""
                         upiSplitText = ""

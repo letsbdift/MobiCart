@@ -229,6 +229,7 @@ class MobiCartRepository @Inject constructor(
         val sanitizedDevice = device.copy(
             devicePhotoUrls = device.devicePhotoUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
             kycImageUrls = device.kycImageUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
+            purchaseDocumentUrls = device.purchaseDocumentUrls.orEmpty().filter { it.isNotBlank() }.distinct(),
             sellerSignatureUrl = device.sellerSignatureUrl.trim()
         )
         val deviceResult = genericRepo.addDocument(Collections.DEVICES, sanitizedDevice)
@@ -256,6 +257,8 @@ class MobiCartRepository @Inject constructor(
             dueAmount = dueAmount,
             paymentMode = savedDevice.paymentMode,
             paymentStatus = savedDevice.paymentStatus,
+            photoUrls = (savedDevice.devicePhotoUrls + savedDevice.kycImageUrls).distinct(),
+            documentUrls = savedDevice.purchaseDocumentUrls,
             timestamp = savedDevice.purchasedAt,
             notes = savedDevice.notes
         )
@@ -467,6 +470,8 @@ class MobiCartRepository @Inject constructor(
         sellingDate: Long = System.currentTimeMillis(),
         saleChannel: String = "Customer",
         soldToDealerId: String = "",
+        salePhotoUrls: List<String> = emptyList(),
+        saleDocumentUrls: List<String> = emptyList(),
         actor: StaffUser? = null,
         actorRole: RoleDefinition? = null
     ): Result<Transaction> {
@@ -516,6 +521,8 @@ class MobiCartRepository @Inject constructor(
             paidAmount = paidAmount,
             cashPaid = cashAmount,
             upiPaid = upiAmount,
+            salePhotoUrls = (device.salePhotoUrls + salePhotoUrls).filter { it.isNotBlank() }.distinct(),
+            saleDocumentUrls = (device.saleDocumentUrls + saleDocumentUrls).filter { it.isNotBlank() }.distinct(),
             soldAt = sellingDate
         )
         genericRepo.updateDocument(Collections.DEVICES, device.id, updatedDevice)
@@ -543,6 +550,8 @@ class MobiCartRepository @Inject constructor(
             gstNumber = gstNumber,
             paymentMode = paymentMode,
             paymentStatus = payStatus,
+            photoUrls = (device.devicePhotoUrls + salePhotoUrls).filter { it.isNotBlank() }.distinct(),
+            documentUrls = saleDocumentUrls.filter { it.isNotBlank() }.distinct(),
             timestamp = sellingDate
         )
         val txnId = genericRepo.addDocument(Collections.TRANSACTIONS, txn).getOrDefault("")
@@ -589,6 +598,8 @@ class MobiCartRepository @Inject constructor(
         enforceMinPriceForSeller: Boolean,
         sellingDate: Long = System.currentTimeMillis(),
         soldToDealerId: String = "",
+        salePhotoUrls: List<String> = emptyList(),
+        saleDocumentUrls: List<String> = emptyList(),
         actor: StaffUser? = null,
         actorRole: RoleDefinition? = null
     ): Result<Transaction> {
@@ -657,6 +668,8 @@ class MobiCartRepository @Inject constructor(
                 paidAmount = unitPaid,
                 cashPaid = unitCash,
                 upiPaid = unitUpi,
+                salePhotoUrls = (device.salePhotoUrls + salePhotoUrls).filter { it.isNotBlank() }.distinct(),
+                saleDocumentUrls = (device.saleDocumentUrls + saleDocumentUrls).filter { it.isNotBlank() }.distinct(),
                 soldAt = sellingDate
             )
             genericRepo.updateDocument(Collections.DEVICES, device.id, updatedDevice)
@@ -689,6 +702,8 @@ class MobiCartRepository @Inject constructor(
             paymentMode = paymentMode,
             paymentStatus = payStatus,
             itemCount = lotItems.size,
+            photoUrls = salePhotoUrls.filter { it.isNotBlank() }.distinct(),
+            documentUrls = saleDocumentUrls.filter { it.isNotBlank() }.distinct(),
             timestamp = sellingDate,
             notes = lotItems.joinToString(" | ") { (dev, price) ->
                 "${dev.displayTitle()} (${dev.imei}): ₹${price.toLong()}"
@@ -1224,6 +1239,27 @@ class MobiCartRepository @Inject constructor(
         payload.roles.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.ROLES, it.id, it); count++ } }
         payload.followUps.forEach { if (it.id.isNotBlank()) { genericRepo.setDocument(Collections.FOLLOW_UPS, it.id, it); count++ } }
         return Result.success(count)
+    }
+
+    suspend fun attachShapathPdfUrl(deviceId: String, pdfUrl: String) {
+        if (deviceId.isBlank() || pdfUrl.isBlank()) return
+        val dev = devicesFlow.first().firstOrNull { it.id == deviceId } ?: return
+        genericRepo.updateDocument(Collections.DEVICES, deviceId, dev.copy(shapathPdfUrl = pdfUrl, shapathGenerated = true))
+    }
+
+    suspend fun attachSaleInvoicePdfUrl(txnId: String, deviceIds: List<String>, pdfUrl: String) {
+        if (pdfUrl.isBlank()) return
+        if (txnId.isNotBlank()) {
+            transactionsFlow.first().firstOrNull { it.id == txnId }?.let { txn ->
+                genericRepo.updateDocument(Collections.TRANSACTIONS, txnId, txn.copy(invoicePdfUrl = pdfUrl))
+            }
+        }
+        val allDevs = devicesFlow.first()
+        deviceIds.forEach { dId ->
+            allDevs.firstOrNull { it.id == dId }?.let { dev ->
+                genericRepo.updateDocument(Collections.DEVICES, dId, dev.copy(invoicePdfUrl = pdfUrl))
+            }
+        }
     }
 }
 

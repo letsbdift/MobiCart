@@ -183,8 +183,13 @@ data class PhoneDevice(
     var kycSubmittedAt: Long = System.currentTimeMillis(),
     var kycImageUrls: List<String> = emptyList(),
     var devicePhotoUrls: List<String> = emptyList(),
+    var purchaseDocumentUrls: List<String> = emptyList(),
     var sellerSignatureUrl: String = "",
     var shapathGenerated: Boolean = false,
+    var shapathPdfUrl: String = "",
+    var salePhotoUrls: List<String> = emptyList(),
+    var saleDocumentUrls: List<String> = emptyList(),
+    var invoicePdfUrl: String = "",
     var hasBox: Boolean = false,
     var hasCharger: Boolean = false,
     var hasBill: Boolean = false,
@@ -278,6 +283,9 @@ data class Transaction(
     var paymentMode: String = PaymentMode.CASH,
     var paymentStatus: String = PaymentStatus.PAID,
     var itemCount: Int = 1,
+    var photoUrls: List<String> = emptyList(),
+    var documentUrls: List<String> = emptyList(),
+    var invoicePdfUrl: String = "",
     var timestamp: Long = System.currentTimeMillis(),
     var notes: String = ""
 )

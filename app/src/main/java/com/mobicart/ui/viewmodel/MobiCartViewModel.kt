@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mobicart.data.model.*
@@ -809,6 +810,43 @@ class MobiCartViewModel @Inject constructor(
         return storageRepo.uploadCompressedImage(compressed, "signatures", imei.ifBlank { "sig" })
     }
 
+    suspend fun uploadDocumentUri(uri: Uri, folder: String, prefix: String): Result<String> {
+        val mime = appContext.contentResolver.getType(uri).orEmpty()
+        if (mime.startsWith("image/", ignoreCase = true)) {
+            return compressAndUploadImage(uri, folder, prefix)
+        }
+        val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: return Result.failure(IllegalStateException("Unable to read selected file"))
+        var displayName = prefix
+        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) displayName = name
+                }
+            }
+        }
+        return storageRepo.uploadFileBytes(bytes, folder, displayName, mime.ifBlank { "application/octet-stream" })
+    }
+
+    fun uploadAndAttachShapathPdf(deviceId: String, uri: Uri) {
+        viewModelScope.launch {
+            val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
+            storageRepo.uploadFileBytes(bytes, "shapath_patra", "Shapath_$deviceId.pdf", "application/pdf")
+                .onSuccess { url -> repo.attachShapathPdfUrl(deviceId, url) }
+        }
+    }
+
+    fun uploadAndAttachSaleInvoicePdf(txnId: String, deviceIds: List<String>, invoiceNo: String, uri: Uri) {
+        viewModelScope.launch {
+            val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
+            val safeInv = invoiceNo.replace("/", "_").ifBlank { txnId }
+            storageRepo.uploadFileBytes(bytes, "invoices", "$safeInv.pdf", "application/pdf")
+                .onSuccess { url -> repo.attachSaleInvoicePdfUrl(txnId, deviceIds, url) }
+        }
+    }
+
     fun checkPurchasePlanAllowance(): String? {
         val cfg = shopConfig.value
         if (cfg.subscriptionPlan == SubscriptionPlan.BASIC && dashboardMetrics.value.monthlyPurchaseCount >= 45) {
@@ -968,6 +1006,8 @@ class MobiCartViewModel @Inject constructor(
         sellingDate: Long = System.currentTimeMillis(),
         saleChannel: String = "Customer",
         soldToDealerId: String = "",
+        salePhotoUrls: List<String> = emptyList(),
+        saleDocumentUrls: List<String> = emptyList(),
         followUpAt: Long? = null,
         reminders: List<BuySellReminderDraft> = emptyList(),
         onSold: (Transaction) -> Unit
@@ -991,6 +1031,8 @@ class MobiCartViewModel @Inject constructor(
                 sellingDate = sellingDate,
                 saleChannel = saleChannel,
                 soldToDealerId = soldToDealerId,
+                salePhotoUrls = salePhotoUrls,
+                saleDocumentUrls = saleDocumentUrls,
                 actor = currentUser.value,
                 actorRole = activeRole.value
             )
@@ -1060,6 +1102,8 @@ class MobiCartViewModel @Inject constructor(
         gstNumber: String,
         sellingDate: Long = System.currentTimeMillis(),
         soldToDealerId: String = "",
+        salePhotoUrls: List<String> = emptyList(),
+        saleDocumentUrls: List<String> = emptyList(),
         followUpAt: Long? = null,
         reminders: List<BuySellReminderDraft> = emptyList(),
         onSold: (Transaction) -> Unit
@@ -1081,6 +1125,8 @@ class MobiCartViewModel @Inject constructor(
                 enforceMinPriceForSeller = isSellerRole.value,
                 sellingDate = sellingDate,
                 soldToDealerId = soldToDealerId,
+                salePhotoUrls = salePhotoUrls,
+                saleDocumentUrls = saleDocumentUrls,
                 actor = currentUser.value,
                 actorRole = activeRole.value
             )
@@ -1542,8 +1588,11 @@ class MobiCartViewModel @Inject constructor(
         return try {
             val payload = repo.exportSnapshotJson()
             val res = BackupManager.writeEncryptedBackupToCache(appContext, payload, passphrase)
-            if (res.isSuccess) {
+            res.onSuccess { uri ->
                 repo.saveShopConfig(shopConfig.value.copy(lastBackupAt = System.currentTimeMillis()))
+                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let { bytes ->
+                    storageRepo.uploadFileBytes(bytes, "backups", "MobiCart_Backup_${System.currentTimeMillis()}.mbk", "application/octet-stream")
+                }
             }
             res
         } catch (e: Exception) {

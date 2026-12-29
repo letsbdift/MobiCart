@@ -97,6 +97,7 @@ fun BuyPhoneScreen(
 
     var devicePhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var kycPhotoUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var purchaseDocumentUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var signatureUrl by remember { mutableStateOf("") }
     var isCompressing by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
@@ -230,6 +231,26 @@ fun BuyPhoneScreen(
                 }
                 isCompressing = false
                 if (added > 0) vm.showMessage("Added $added KYC photo(s)")
+            }
+        }
+    }
+
+    val purchaseDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            isCompressing = true
+            scope.launch {
+                var added = 0
+                for (uri in uris) {
+                    vm.uploadDocumentUri(uri, "purchase_documents", imei.ifBlank { "doc" })
+                        .onSuccess { url ->
+                            purchaseDocumentUrls = purchaseDocumentUrls + url
+                            added++
+                        }
+                }
+                isCompressing = false
+                if (added > 0) vm.showMessage("Uploaded $added document(s) to Firebase Storage")
             }
         }
     }
@@ -450,6 +471,18 @@ fun BuyPhoneScreen(
                     Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (signatureUrl.isBlank()) "Capture Seller Digital Signature" else "Signature Captured ✓ (Tap to Re-sign)")
+                }
+
+                OutlinedButton(
+                    onClick = { purchaseDocPicker.launch("*/*") },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (purchaseDocumentUrls.isEmpty()) "Attach Bills / PDF Documents (Optional)"
+                        else "${purchaseDocumentUrls.size} Document(s) Attached (Add More)"
+                    )
                 }
 
                 var previewPhoto by remember { mutableStateOf<Triple<String, String, List<String>>?>(null) }
@@ -762,11 +795,12 @@ fun BuyPhoneScreen(
             kycSubmittedAt = purchaseDate,
             kycImageUrls = kycPhotoUrls,
             devicePhotoUrls = devicePhotoUrls,
+            purchaseDocumentUrls = purchaseDocumentUrls,
             sellerSignatureUrl = signatureUrl,
             shapathGenerated = true,
             hasBox = hasBox,
             hasCharger = hasCharger,
-            hasBill = hasBill,
+            hasBill = hasBill || purchaseDocumentUrls.isNotEmpty(),
             buyPrice = buyPrice,
             targetSellPrice = targetSell,
             minSellingPrice = buybackFloor ?: 0.0,
@@ -811,6 +845,9 @@ fun BuyPhoneScreen(
         }
         vm.submitCustomerPurchase(device, followUpAt, followUpNote, buyReminders) { saved ->
             purchasedDeviceForShapath = saved
+            DocumentExporter.exportShapathPatraPdf(context, saved, shopConfig, shapathLang)
+                .onSuccess { uri -> vm.uploadAndAttachShapathPdf(saved.id, uri) }
+            purchaseDocumentUrls = emptyList()
             remindMissingAccessory = false
             missingAccessoryNote = ""
             remindPartialPayment = false
