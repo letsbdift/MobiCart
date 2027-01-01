@@ -14,6 +14,8 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.mobicart.BuildConfig
 import com.mobicart.data.model.*
 import com.mobicart.data.repository.AuthRepository
+import com.mobicart.data.repository.ImeiLookupResult
+import com.mobicart.data.repository.ImeiLookupService
 import com.mobicart.data.repository.MobiCartRepository
 import com.mobicart.data.repository.SessionSecurityManager
 import com.mobicart.data.repository.StorageRepository
@@ -87,6 +89,7 @@ class MobiCartViewModel @Inject constructor(
     private val repo: MobiCartRepository,
     private val authRepo: AuthRepository,
     private val storageRepo: StorageRepository,
+    private val imeiLookupService: ImeiLookupService,
     val securityManager: SessionSecurityManager,
     private val firestore: FirebaseFirestore,
     private val firebaseAuth: FirebaseAuth,
@@ -493,6 +496,10 @@ class MobiCartViewModel @Inject constructor(
             Routes.MY_SHOP, Routes.CUSTOMERS, Routes.PENDING_ITEMS, Routes.SIM_SALE -> !isSellerRole.value
             else -> !isSellerRole.value
         }
+    }
+
+    suspend fun lookupImeiDetails(imei: String): ImeiLookupResult {
+        return imeiLookupService.verifyAndLookup(imei, tacSpecs.value)
     }
 
     fun showMessage(msg: String) {

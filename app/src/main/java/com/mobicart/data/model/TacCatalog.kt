@@ -74,47 +74,15 @@ object TacCatalog {
     )
 
     /**
-     * Looks up exact 8-digit TAC first (in remote/saved catalog then built-in catalog),
-     * then falls back to closest 6-digit / 4-digit GSMA TAC family prefix so barcode scans
-     * always auto-fill sensible Brand/Specs instead of showing an error.
+     * Exact 8-digit TAC lookup ONLY (remote Firestore catalog then built-in catalog).
+     * Never fabricates device brand, model, RAM, storage, or colour from IMEI prefixes.
      */
     fun lookupByImei(imei: String, remoteSpecs: List<TacSpec> = emptyList()): TacSpec? {
         val digits = imei.filter { it.isDigit() }
         if (digits.length < 8) return null
         val tac8 = digits.substring(0, 8)
         val combined = remoteSpecs + builtInSpecs
-
-        combined.firstOrNull { it.tac == tac8 }?.let { return it }
-
-        val tac6 = tac8.substring(0, 6)
-        combined.firstOrNull { it.tac.startsWith(tac6) }?.let {
-            return it.copy(id = tac8, tac = tac8)
-        }
-
-        val tac4 = tac8.substring(0, 4)
-        combined.firstOrNull { it.tac.startsWith(tac4) }?.let {
-            return it.copy(id = tac8, tac = tac8)
-        }
-
-        // Reporting body / GSMA TAC prefix fallback
-        val fallbackBrand = when {
-            tac8.startsWith("35") -> "Apple"
-            tac8.startsWith("86") -> "OnePlus"
-            tac8.startsWith("01") -> "Apple"
-            tac8.startsWith("99") -> "Google"
-            else -> "Samsung"
-        }
-        return TacSpec(
-            id = tac8,
-            tac = tac8,
-            brand = fallbackBrand,
-            model = "$fallbackBrand Smartphone",
-            ram = "8 GB",
-            storage = "128 GB",
-            color = "Black",
-            baseBuybackPrice = 15000.0,
-            typicalRetailPrice = 20000.0
-        )
+        return combined.firstOrNull { it.tac.filter { c -> c.isDigit() } == tac8 }
     }
 
     fun isValidImeiFormat(imei: String): Boolean {

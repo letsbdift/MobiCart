@@ -17,6 +17,8 @@ android {
         versionCode = 13
         versionName = "1.11.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        val imeiApiUrl = (project.findProperty("IMEI_API_URL") as? String)?.trim().orEmpty()
+        buildConfigField("String", "IMEI_API_URL", "\"$imeiApiUrl\"")
         vectorDrawables {
             useSupportLibrary = true
         }
