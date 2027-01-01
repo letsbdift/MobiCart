@@ -147,8 +147,17 @@ class AuthRepository @Inject constructor(
             _isSessionChecking.value = false
             Result.success(profile)
         } catch (e: com.google.firebase.auth.FirebaseAuthException) {
-            // Non-enumerating auth failure message matching Web security policy
-            Result.failure(Exception("Invalid email or password."))
+            val msg = when (e.errorCode) {
+                "ERROR_USER_DISABLED" -> "This account has been disabled in Firebase Authentication. Contact the Super Admin."
+                "ERROR_TOO_MANY_REQUESTS" -> "Too many attempts. Please wait a few minutes or use Forgot Password."
+                "ERROR_OPERATION_NOT_ALLOWED" -> "Email/Password sign-in is disabled in Firebase Console."
+                "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND", "ERROR_INVALID_CREDENTIAL", "ERROR_INVALID_EMAIL", "INVALID_LOGIN_CREDENTIALS" ->
+                    "Invalid email or password."
+                else -> "Sign-in failed (${e.errorCode}). Please try again."
+            }
+            Result.failure(Exception(msg))
+        } catch (e: com.google.firebase.FirebaseNetworkException) {
+            Result.failure(Exception("Network error. Check your internet connection and try again."))
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Unable to complete sign-in. Please try again."))
         }
