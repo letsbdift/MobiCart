@@ -21,14 +21,29 @@ object Collections {
     const val APP_NOTIFICATIONS = "app_notifications"
     const val CASHIFY_RATES = "cashify_market_rates"
     const val BUYBACK_QUOTES = "buyback_quotes"
+    // Synced from finalized Web App (Spark-compatible Firestore collections)
+    const val REPAIR_TICKETS = "repair_tickets"
+    const val EXPENSES = "expenses"
+    const val VENDOR_BILLS = "vendor_bills"
+    const val PURCHASE_ORDERS = "purchase_orders"
+    const val AUDIT_LOGS = "audit_logs"
+    const val BRANCH_ACCOUNTS = "branch_accounts"
+    const val BRANCH_FUND_TRANSFERS = "branch_fund_transfers"
+    const val BRANCH_FUND_LEDGER = "branch_fund_ledger"
+    const val BRANCH_OBLIGATIONS = "branch_obligations"
+    const val BRANCH_NAMED_ACCOUNTS = "branch_named_accounts"
+    const val USER_SESSIONS = "user_sessions"
+    const val SECURITY_AUDIT_LOGS = "security_audit_logs"
+    const val SECURITY_CONFIG = "security_config"
 }
 
 object DeviceStatus {
     const val IN_STOCK = "In Stock"
     const val IN_REPAIR = "In Repair"
     const val RESERVED = "Reserved"
+    const val IN_TRANSIT = "In Transit"
     const val SOLD = "Sold"
-    val ALL = listOf(IN_STOCK, IN_REPAIR, RESERVED, SOLD)
+    val ALL = listOf(IN_STOCK, IN_REPAIR, RESERVED, IN_TRANSIT, SOLD)
 }
 
 object DeviceGrade {
@@ -70,19 +85,40 @@ object PendingCategory {
 
 object UserRole {
     const val SUPER_ADMIN = "Super Admin"
+    const val BRANCH_MANAGER = "Branch Manager"
+    const val SALES_PERSON = "Sales Person"
+    // Legacy aliases retained for full backward compatibility
     const val OWNER = "Owner"
     const val ADMIN = "Admin"
     const val STAFF = "Seller"
     const val FLOOR_STAFF = "Staff"
     const val CASHIER = "Cashier"
-    val ALL = listOf(SUPER_ADMIN, OWNER, ADMIN, FLOOR_STAFF, CASHIER, STAFF)
+    val ALL = listOf(SUPER_ADMIN, BRANCH_MANAGER, SALES_PERSON, OWNER, ADMIN, FLOOR_STAFF, CASHIER, STAFF)
+    val STANDARDIZED = listOf(SUPER_ADMIN, BRANCH_MANAGER, SALES_PERSON)
+
+    fun isSuperAdminOrOwner(role: String?): Boolean {
+        return role.equals(SUPER_ADMIN, true) ||
+            role.equals("super_admin", true) ||
+            role.equals(OWNER, true)
+    }
 
     fun isAdminOrOwner(role: String?): Boolean {
-        return role == SUPER_ADMIN || role == OWNER || role == ADMIN
+        return isSuperAdminOrOwner(role) ||
+            role.equals(BRANCH_MANAGER, true) ||
+            role.equals("branch_manager", true) ||
+            role.equals(ADMIN, true)
     }
 
     fun isSeller(role: String?): Boolean {
-        return role == STAFF
+        return role.equals(STAFF, true) ||
+            role.equals(SALES_PERSON, true) ||
+            role.equals("sales_person", true)
+    }
+
+    fun normalizeCanonical(role: String?): String = when {
+        isSuperAdminOrOwner(role) -> SUPER_ADMIN
+        role.equals(BRANCH_MANAGER, true) || role.equals("branch_manager", true) || role.equals(ADMIN, true) -> BRANCH_MANAGER
+        else -> SALES_PERSON
     }
 }
 
@@ -194,12 +230,25 @@ data class PhoneDevice(
     var hasCharger: Boolean = false,
     var hasBill: Boolean = false,
     var buyPrice: Double = 0.0,
+    var originalBuyPrice: Double? = null,
+    var lastApprovedRepairCost: Double? = null,
     var repairCost: Double = 0.0,
+    var mrp: Double? = null,
+    var wholesalePrice: Double? = null,
     var targetSellPrice: Double = 0.0,
     var minSellingPrice: Double = 0.0,
     var soldPrice: Double = 0.0,
     var discount: Double = 0.0,
     var warrantyDays: Int = 7,
+    var companyWarranty: String = "",
+    var batteryHealthPercent: Int? = null,
+    var sku: String = "",
+    var lotId: String = "",
+    var sourceFileUrl: String = "",
+    var discrepancyFlag: Boolean = false,
+    var discrepancyNote: String = "",
+    var activeTransferId: String = "",
+    var activeTransferCode: String = "",
     var paymentMode: String = PaymentMode.CASH,
     var paymentStatus: String = PaymentStatus.PAID,
     var paidAmount: Double = 0.0,
@@ -416,6 +465,8 @@ data class ShopConfig(
     var phone: String = "+91 98450 00111",
     var email: String = "support@mkcommunication.in",
     var address: String = "MG Road, Bengaluru, Karnataka 560001",
+    var stateCode: String = "29",
+    var openingFloatDefault: Double = 0.0,
     var invoiceFooter: String = "Thank you for your business! Warranty as per invoice terms.",
     var staffPin: String = "1234",
     var defaultWarrantyDays: Int = 7,
@@ -430,6 +481,16 @@ object UserApprovalStatus {
     const val PENDING = "pending"
     const val APPROVED = "approved"
     const val REJECTED = "rejected"
+    const val DISABLED = "disabled"
+}
+
+object SessionStatus {
+    const val ACTIVE = "Active"
+    const val EXPIRED = "Expired"
+    const val LOGGED_OUT = "Logged Out"
+    const val REPLACED = "Replaced by New Login"
+    const val TERMINATED_BY_ADMIN = "Terminated by Admin"
+    const val BLOCKED = "Blocked"
 }
 
 @IgnoreExtraProperties
@@ -446,12 +507,103 @@ data class StaffUser(
     var pinCode: String = "1234",
     var approvedBy: String = "",
     var approvedAt: Long = 0L,
-    var createdAt: Long = System.currentTimeMillis()
+    var createdAt: Long = System.currentTimeMillis(),
+    // Additive Web parity & single-device session fields kept at end to preserve positional constructors
+    var isApprovedFlag: Boolean? = null,
+    var isCashHandler: Boolean = false,
+    var activeSessionId: String = "",
+    var activeSessionDevice: String = "",
+    var activeSessionBrowser: String = "",
+    var activeSessionLocation: String = "",
+    var activeSessionLoginAt: Long = 0L,
+    var activeSessionLastActivityAt: Long = 0L,
+    var sessionEpoch: Int = 0,
+    var sessionExpiresAt: Long = 0L,
+    var lastLogoutReason: String = "",
+    var accountBlocked: Boolean = false,
+    var blockedReason: String = "",
+    var blockedAt: Long = 0L,
+    var blockedBy: String = "",
+    var lastLoginAt: Long = 0L
 ) {
-    fun isApproved(): Boolean = status.equals(UserApprovalStatus.APPROVED, ignoreCase = true)
+    fun isApproved(): Boolean =
+        status.equals(UserApprovalStatus.APPROVED, ignoreCase = true) && !accountBlocked
     fun isPending(): Boolean = status.equals(UserApprovalStatus.PENDING, ignoreCase = true)
-    fun isRejected(): Boolean = status.equals(UserApprovalStatus.REJECTED, ignoreCase = true)
+    fun isRejected(): Boolean =
+        status.equals(UserApprovalStatus.REJECTED, ignoreCase = true) ||
+            status.equals(UserApprovalStatus.DISABLED, ignoreCase = true)
 }
+
+@IgnoreExtraProperties
+data class UserSessionRecord(
+    @DocumentId var id: String = "",
+    var userId: String = "",
+    var userName: String = "",
+    var userEmail: String = "",
+    var role: String = "",
+    var branchId: String = "",
+    var branchName: String = "",
+    var deviceType: String = "Mobile",
+    var browserName: String = "Android App",
+    var osName: String = "Android",
+    var deviceLabel: String = "Android / MobiCart App",
+    var approxLocation: String = "",
+    var loginAt: Long = System.currentTimeMillis(),
+    var lastActivityAt: Long = System.currentTimeMillis(),
+    var expiresAt: Long = 0L,
+    var status: String = SessionStatus.ACTIVE,
+    var logoutAt: Long? = null,
+    var logoutReason: String = "",
+    var sessionEpoch: Int = 1
+)
+
+@IgnoreExtraProperties
+data class RoleTimeoutConfig(
+    var superAdmin: Int = 0,
+    var branchManager: Int = 0,
+    var salesPerson: Int = 0
+)
+
+@IgnoreExtraProperties
+data class SecurityPolicyConfig(
+    @DocumentId var id: String = "policy",
+    var singleDeviceEnabled: Boolean = true,
+    var otpEnabled: Boolean = false,
+    var roleTimeoutsMinutes: RoleTimeoutConfig = RoleTimeoutConfig(),
+    var failedLoginMaxAttempts: Int = 5,
+    var failedLoginLockoutMinutes: Int = 15,
+    var passwordMinLength: Int = 10,
+    var requireStrongPassword: Boolean = true,
+    var updatedAt: Long = 0L,
+    var updatedBy: String = ""
+)
+
+@IgnoreExtraProperties
+data class SecurityAuditEvent(
+    @DocumentId var id: String = "",
+    var eventType: String = "",
+    var userId: String = "",
+    var userName: String = "",
+    var userEmail: String = "",
+    var role: String = "",
+    var branchId: String = "",
+    var actorId: String = "",
+    var actorName: String = "",
+    var actorRole: String = "",
+    var sessionId: String = "",
+    var deviceLabel: String = "",
+    var details: String = "",
+    var timestamp: Long = System.currentTimeMillis()
+)
+
+data class PendingSessionConflict(
+    val uid: String,
+    val user: StaffUser,
+    val existingSessionId: String,
+    val deviceLabel: String,
+    val lastActivityAt: Long,
+    val approxLocation: String = ""
+)
 
 object ReminderCategory {
     const val MISSING_ACCESSORY_COLLECT = "Accessory Collect"

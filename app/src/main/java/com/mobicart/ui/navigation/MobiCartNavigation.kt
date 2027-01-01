@@ -41,6 +41,8 @@ import com.mobicart.ui.screens.sales.SoldPhonesScreen
 import com.mobicart.ui.screens.settings.CustomerDirectoryScreen
 import com.mobicart.ui.screens.settings.MyShopAndBranchesScreen
 import com.mobicart.ui.screens.settings.RolePermissionsScreen
+import com.mobicart.ui.screens.settings.SecuritySettingsScreen
+import com.mobicart.ui.screens.settings.UserSecurityDialog
 import com.mobicart.ui.screens.stock.*
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
@@ -70,6 +72,7 @@ object Routes {
     const val CALENDAR_FOLLOWUPS = "calendar_followups"
     const val CUSTOMERS = "customers"
     const val ROLE_PERMISSIONS = "role_permissions"
+    const val SECURITY_SETTINGS = "security_settings"
     const val MY_SHOP = "my_shop"
 }
 
@@ -85,6 +88,9 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
 
     val currentUser by vm.currentUser.collectAsState()
     val isSessionChecking by vm.isSessionChecking.collectAsState()
+    val isSessionVerified by vm.isSessionVerified.collectAsState()
+    val pendingSessionConflict by vm.pendingSessionConflict.collectAsState()
+    val sessionEndedNotice by vm.sessionEndedNotice.collectAsState()
     val activeRole by vm.activeRole.collectAsState()
     val isSeller by vm.isSellerRole.collectAsState()
     val branches by vm.branches.collectAsState()
@@ -102,6 +108,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
     var showPinDialog by remember { mutableStateOf(false) }
     var showFeaturePicker by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
+    var showMySecurityDialog by remember { mutableStateOf(false) }
 
     fun requestPin(action: () -> Unit) {
         if (isSeller) {
@@ -167,11 +174,6 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 add(NavEntry(Routes.OVERALL_STOCK, "Overall Stock", Icons.Default.Smartphone))
             if (activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW))
                 add(NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping))
-            if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW) ||
-                activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
-            ) {
-                add(NavEntry(Routes.BUYBACK_CALC, "Assess Phone Health & Buyback", Icons.Default.FactCheck))
-            }
             if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR) ||
                 activeRole.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
             ) {
@@ -181,7 +183,6 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 add(NavEntry(Routes.DEALER_GRADING, "Dealer Grading", Icons.Default.Grade))
                 add(NavEntry(Routes.STOCK_AUDIT, "Stock Audit", Icons.Default.QrCodeScanner))
             }
-            if (!isSeller) add(NavEntry(Routes.SIM_SALE, "SIM Sales", Icons.Default.SimCard))
             if (activeRole.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW))
                 add(NavEntry(Routes.SALES_HISTORY, "Transaction History", Icons.Default.ReceiptLong))
             if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) &&
@@ -401,7 +402,7 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         if (activeRole.calendarPermissions.allows(CalendarPermissionAction.VIEW_CALENDAR))
                             add(NavEntry(Routes.CALENDAR_FOLLOWUPS, "Calendar & Follow-ups", Icons.Default.CalendarMonth))
                         add(NavEntry(Routes.CUSTOMERS, "Customer Directory", Icons.Default.People))
-                        if (UserRole.isAdminOrOwner(activeRole.name))
+                        if (UserRole.isAdminOrOwner(activeRole.name)) {
                             add(
                                 NavEntry(
                                     Routes.ROLE_PERMISSIONS,
@@ -409,20 +410,17 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                                     Icons.Default.AdminPanelSettings
                                 )
                             )
+                            add(NavEntry(Routes.SECURITY_SETTINGS, "Security & Sessions", Icons.Default.Security))
+                        }
                         add(NavEntry(Routes.MY_SHOP, "My Shop, Backup & Plan", Icons.Default.Store))
                     }
                 )
                 add(
-                    "Purchasing & Diagnostics" to buildList {
+                    "Purchasing" to buildList {
                         if (activeRole.hasModulePermission(AppModuleKey.BUY_PHONE, PermissionAction.VIEW))
                             add(NavEntry(Routes.BUY_PHONE, "Buy", Icons.Default.AddShoppingCart))
                         if (activeRole.hasModulePermission(AppModuleKey.DEALER_BUY, PermissionAction.VIEW))
                             add(NavEntry(Routes.DEALER_BUY, "Dealer Buy", Icons.Default.LocalShipping))
-                        if (activeRole.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW) ||
-                            activeRole.hasModulePermission(AppModuleKey.PHONE_CHECK, PermissionAction.VIEW)
-                        ) {
-                            add(NavEntry(Routes.BUYBACK_CALC, "Assess Phone Health & Buyback", Icons.Default.FactCheck))
-                        }
                     }
                 )
                 if (activeRole.hasModulePermission(AppModuleKey.INVENTORY_MANAGEMENT, PermissionAction.VIEW)) {
@@ -441,7 +439,6 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                             add(NavEntry(Routes.SELL_PHONE, "Sell", Icons.Default.PointOfSale))
                         if (vm.canAccessRoute(Routes.SOLD))
                             add(NavEntry(Routes.SOLD, "Sold", Icons.Default.CheckCircle))
-                        add(NavEntry(Routes.SIM_SALE, "SIM Sales Register", Icons.Default.SimCard))
                         if (activeRole.hasModulePermission(AppModuleKey.TRANSACTION_HISTORY, PermissionAction.VIEW))
                             add(NavEntry(Routes.SALES_HISTORY, "Transaction History", Icons.Default.History))
                         if (activeRole.hasModulePermission(AppModuleKey.DUES_MANAGEMENT, PermissionAction.VIEW) &&
@@ -463,11 +460,15 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
         }
     }
 
-    if (currentUser == null) {
+    if (showMySecurityDialog) {
+        UserSecurityDialog(vm = vm, onDismiss = { showMySecurityDialog = false })
+    }
+
+    if (currentUser == null || !isSessionVerified) {
         if (isSessionChecking) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = androidx.compose.ui.graphics.Color(0xFFF2FBF6)
+                color = MobiColors.SlateSurface
             ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -477,12 +478,12 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                         horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CircularProgressIndicator(color = androidx.compose.ui.graphics.Color(0xFF134E35))
+                        CircularProgressIndicator(color = MobiColors.IndigoPrimary)
                         Text(
                             "Loading MobiCart...",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = androidx.compose.ui.graphics.Color(0xFF134E35)
+                            color = MobiColors.IndigoPrimary
                         )
                     }
                 }
@@ -493,12 +494,14 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
             Box(Modifier.padding(padding)) {
                 LoginScreen(
                     onLogin = { email, pass, onSuccess, onError -> vm.login(email, pass, onSuccess, onError) },
-                    onRegister = { n, e, p, pw, reqRole, onSuccess, onError -> vm.register(n, e, p, pw, reqRole, onSuccess, onError) },
                     onForgotPassword = { vm.sendPasswordReset(it) },
-                    onSendOtp = { ph, act, onSent, onAuto, onErr -> vm.sendMobileOtp(ph, act, onSent, onAuto, onErr) },
-                    onVerifyOtp = { ph, otp, onSuccess, onErr -> vm.verifyMobileOtp(ph, otp, onSuccess, onErr) },
                     onDemoRolePick = { vm.switchDemoRole(it) },
-                    onAuthenticated = {}
+                    onAuthenticated = {},
+                    pendingConflict = pendingSessionConflict,
+                    onConfirmReplaceSession = { ok, err -> vm.confirmReplaceSession(ok, err) },
+                    onCancelConflict = { vm.cancelPendingSessionConflict() },
+                    sessionEndedNotice = sessionEndedNotice,
+                    onDismissNotice = { vm.dismissSessionEndedNotice() }
                 )
             }
         }
@@ -548,6 +551,16 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                     }
 
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    NavigationDrawerItem(
+                        label = { Text("My Security & Sessions") },
+                        icon = { Icon(Icons.Default.Security, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showMySecurityDialog = true
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
                     NavigationDrawerItem(
                         label = { Text("Sign Out") },
                         icon = { Icon(Icons.Default.Logout, contentDescription = null) },
@@ -811,6 +824,9 @@ fun MobiCartAppRoot(vm: MobiCartViewModel = hiltViewModel()) {
                 }
                 composable(Routes.ROLE_PERMISSIONS) {
                     if (vm.canAccessRoute(Routes.ROLE_PERMISSIONS)) RolePermissionsScreen(vm = vm) else AccessDeniedScreen()
+                }
+                composable(Routes.SECURITY_SETTINGS) {
+                    if (vm.canAccessRoute(Routes.SECURITY_SETTINGS)) SecuritySettingsScreen(vm = vm) else AccessDeniedScreen()
                 }
                 composable(Routes.MY_SHOP) {
                     if (vm.canAccessRoute(Routes.MY_SHOP)) {

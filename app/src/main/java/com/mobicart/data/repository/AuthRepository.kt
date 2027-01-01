@@ -102,8 +102,9 @@ class AuthRepository @Inject constructor(
         get() = if (BuildConfig.IS_DEMO) _currentStaffUser.value != null else auth.currentUser != null
 
     private fun approvalGateError(user: StaffUser): String? = when {
+        user.accountBlocked -> user.blockedReason.ifBlank { "Your account has been blocked by the Super Admin." }
         user.isApproved() -> null
-        user.isRejected() -> "Your account request was declined by an Admin."
+        user.isRejected() -> "Your account has been deactivated or declined by an Admin."
         else -> "Your account is pending Admin approval."
     }
 
@@ -146,7 +147,8 @@ class AuthRepository @Inject constructor(
             _isSessionChecking.value = false
             Result.success(profile)
         } catch (e: Exception) {
-            Result.failure(e)
+            // Non-enumerating failure message matching Web security policy
+            Result.failure(Exception("Invalid email or password."))
         }
     }
 
@@ -247,8 +249,9 @@ class AuthRepository @Inject constructor(
         return try {
             auth.sendPasswordResetEmail(email.trim()).await()
             Result.success(Unit)
-        } catch (e: Exception) {
-            Result.failure(e)
+        } catch (_: Exception) {
+            // Non-enumerating: avoid confirming whether email exists
+            Result.success(Unit)
         }
     }
 

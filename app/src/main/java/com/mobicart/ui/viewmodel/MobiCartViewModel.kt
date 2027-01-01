@@ -7,10 +7,17 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.mobicart.BuildConfig
 import com.mobicart.data.model.*
 import com.mobicart.data.repository.AuthRepository
 import com.mobicart.data.repository.MobiCartRepository
+import com.mobicart.data.repository.SessionSecurityManager
 import com.mobicart.data.repository.StorageRepository
+import kotlinx.coroutines.tasks.await
 import com.mobicart.ui.navigation.Routes
 import com.mobicart.util.BackupManager
 import com.mobicart.util.CashifySyncEngine
@@ -80,8 +87,40 @@ class MobiCartViewModel @Inject constructor(
     private val repo: MobiCartRepository,
     private val authRepo: AuthRepository,
     private val storageRepo: StorageRepository,
+    val securityManager: SessionSecurityManager,
+    private val firestore: FirebaseFirestore,
+    private val firebaseAuth: FirebaseAuth,
     @ApplicationContext private val appContext: Context
 ) : ViewModel() {
+
+    // Single-device session & security state (100% Spark-free)
+    private val _securityPolicy = MutableStateFlow(SecurityPolicyConfig())
+    val securityPolicy: StateFlow<SecurityPolicyConfig> = _securityPolicy.asStateFlow()
+
+    private val _userSessions = MutableStateFlow<List<UserSessionRecord>>(emptyList())
+    val userSessions: StateFlow<List<UserSessionRecord>> = _userSessions.asStateFlow()
+
+    private val _securityAuditLogs = MutableStateFlow<List<SecurityAuditEvent>>(emptyList())
+    val securityAuditLogs: StateFlow<List<SecurityAuditEvent>> = _securityAuditLogs.asStateFlow()
+
+    private val _currentSessionId = MutableStateFlow("")
+    val currentSessionId: StateFlow<String> = _currentSessionId.asStateFlow()
+
+    private val _isSessionVerified = MutableStateFlow(BuildConfig.IS_DEMO)
+    val isSessionVerified: StateFlow<Boolean> = _isSessionVerified.asStateFlow()
+
+    private val _pendingSessionConflict = MutableStateFlow<PendingSessionConflict?>(null)
+    val pendingSessionConflict: StateFlow<PendingSessionConflict?> = _pendingSessionConflict.asStateFlow()
+
+    private val _sessionEndedNotice = MutableStateFlow<Pair<String, String>?>(null)
+    val sessionEndedNotice: StateFlow<Pair<String, String>?> = _sessionEndedNotice.asStateFlow()
+
+    private var sessionProfileListener: ListenerRegistration? = null
+    private var sessionsListListener: ListenerRegistration? = null
+    private var auditListListener: ListenerRegistration? = null
+    private var policyListener: ListenerRegistration? = null
+    private var sessionAdmitted = BuildConfig.IS_DEMO
+    private var loginInFlight = false
 
     val currentUser: StateFlow<StaffUser?> = authRepo.currentStaffUser
     val isSessionChecking: StateFlow<Boolean> = authRepo.isSessionChecking
@@ -278,6 +317,138 @@ class MobiCartViewModel @Inject constructor(
                         }
                 }
         }
+        // Real-time single-device session revocation & security listeners (Spark-free)
+        if (!BuildConfig.IS_DEMO) {
+            viewModelScope.launch {
+                currentUser.collect { user ->
+                    detachSecurityListeners()
+                    if (user == null) {
+                        _currentSessionId.value = ""
+                        _isSessionVerified.value = false
+                        _pendingSessionConflict.value = null
+                        _userSessions.value = emptyList()
+                        _securityAuditLogs.value = emptyList()
+                        sessionAdmitted = false
+                        return@collect
+                    }
+                    attachSecurityListeners(user)
+                }
+            }
+        }
+    }
+
+    private fun detachSecurityListeners() {
+        sessionProfileListener?.remove(); sessionProfileListener = null
+        sessionsListListener?.remove(); sessionsListListener = null
+        auditListListener?.remove(); auditListListener = null
+        policyListener?.remove(); policyListener = null
+    }
+
+    private fun attachSecurityListeners(user: StaffUser) {
+        policyListener = firestore.collection(Collections.SECURITY_CONFIG)
+            .document("policy")
+            .addSnapshotListener { snap, _ ->
+                snap?.toObject(SecurityPolicyConfig::class.java)?.let { p ->
+                    _securityPolicy.value = p.copy(singleDeviceEnabled = true, otpEnabled = false)
+                }
+            }
+
+        val isSuper = UserRole.isSuperAdminOrOwner(user.role)
+        val sessionsQuery = if (isSuper) {
+            firestore.collection(Collections.USER_SESSIONS)
+        } else {
+            firestore.collection(Collections.USER_SESSIONS).whereEqualTo("userId", user.id)
+        }
+        sessionsListListener = sessionsQuery.addSnapshotListener { snap, _ ->
+            if (snap != null) {
+                _userSessions.value = snap.documents
+                    .mapNotNull { it.toObject(UserSessionRecord::class.java)?.copy(id = it.id) }
+                    .sortedByDescending { it.loginAt }
+            }
+        }
+
+        if (isSuper) {
+            auditListListener = firestore.collection(Collections.SECURITY_AUDIT_LOGS)
+                .addSnapshotListener { snap, _ ->
+                    if (snap != null) {
+                        _securityAuditLogs.value = snap.documents
+                            .mapNotNull { it.toObject(SecurityAuditEvent::class.java)?.copy(id = it.id) }
+                            .sortedByDescending { it.timestamp }
+                    }
+                }
+        }
+
+        sessionProfileListener = firestore.collection(Collections.USERS)
+            .document(user.id)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists() || loginInFlight) return@addSnapshotListener
+                val live = snap.toObject(StaffUser::class.java)?.copy(id = snap.id) ?: return@addSnapshotListener
+                if (live.accountBlocked) {
+                    securityManager.clearLocalSessionId(live.id)
+                    sessionAdmitted = false
+                    _isSessionVerified.value = false
+                    _sessionEndedNotice.value = "Account Blocked" to (
+                        live.blockedReason.ifBlank { "Your account has been blocked for security reasons. Contact the Super Admin." }
+                        )
+                    authRepo.logout()
+                    return@addSnapshotListener
+                }
+                val localSid = securityManager.getLocalSessionId(live.id)
+                val remoteSid = live.activeSessionId
+                if (sessionAdmitted && localSid.isNotBlank() && remoteSid != localSid) {
+                    securityManager.clearLocalSessionId(live.id)
+                    sessionAdmitted = false
+                    _isSessionVerified.value = false
+                    _currentSessionId.value = ""
+                    val reason = live.lastLogoutReason.lowercase()
+                    _sessionEndedNotice.value = if (remoteSid.isNotBlank()) {
+                        "Session Ended" to "Your account was signed in on another device. For security reasons, this session has been closed."
+                    } else if (reason.contains("emergency")) {
+                        "Session Ended" to "All active sessions were closed by the Super Admin. Please sign in again."
+                    } else if (reason.contains("admin") || reason.contains("terminated")) {
+                        "Session Ended" to "Your session was closed by an administrator. Please sign in again."
+                    } else {
+                        "Session Ended" to "For security reasons, this session has been closed. Please sign in again."
+                    }
+                    authRepo.logout()
+                    return@addSnapshotListener
+                }
+                if (!sessionAdmitted && live.isApproved()) {
+                    when {
+                        localSid.isNotBlank() && remoteSid == localSid -> {
+                            _currentSessionId.value = localSid
+                            _isSessionVerified.value = true
+                            sessionAdmitted = true
+                        }
+                        remoteSid.isNotBlank() && remoteSid != localSid -> {
+                            _pendingSessionConflict.value = PendingSessionConflict(
+                                uid = live.id,
+                                user = live,
+                                existingSessionId = remoteSid,
+                                deviceLabel = live.activeSessionDevice.ifBlank { "Another Device" },
+                                lastActivityAt = live.activeSessionLastActivityAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                approxLocation = live.activeSessionLocation
+                            )
+                            _isSessionVerified.value = false
+                        }
+                        else -> {
+                            viewModelScope.launch {
+                                securityManager.createOrReplaceSession(live, branchName(live.branchId), _securityPolicy.value)
+                                    .onSuccess { ses ->
+                                        _currentSessionId.value = ses.id
+                                        _isSessionVerified.value = true
+                                        sessionAdmitted = true
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+    }
+
+    override fun onCleared() {
+        detachSecurityListeners()
+        super.onCleared()
     }
 
     // Permission Helpers
@@ -316,7 +487,7 @@ class MobiCartViewModel @Inject constructor(
                 role.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)
             Routes.CALENDAR_FOLLOWUPS -> role.calendarPermissions.viewCalendar ||
                 role.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
-            Routes.ROLE_PERMISSIONS -> UserRole.isAdminOrOwner(role.name) && !isSellerRole.value
+            Routes.ROLE_PERMISSIONS, Routes.SECURITY_SETTINGS -> UserRole.isAdminOrOwner(role.name) && !isSellerRole.value
             Routes.MY_SHOP, Routes.CUSTOMERS, Routes.PENDING_ITEMS, Routes.SIM_SALE -> !isSellerRole.value
             else -> !isSellerRole.value
         }
@@ -726,12 +897,279 @@ class MobiCartViewModel @Inject constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Auth actions
+    // Auth actions (Password-only + single-device session enforcement)
     fun login(email: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch {
-            authRepo.login(email, pass)
-                .onSuccess { onSuccess() }
-                .onFailure { onError(it.message ?: "Login failed") }
+            val clean = email.trim().lowercase()
+            val lockMs = securityManager.getLockoutRemainingMs(clean)
+            if (!BuildConfig.IS_DEMO && lockMs > 0L) {
+                val mins = ((lockMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                onError("Too many failed login attempts. Try again in $mins minute(s).")
+                return@launch
+            }
+            _sessionEndedNotice.value = null
+            loginInFlight = true
+            try {
+                authRepo.login(clean, pass)
+                    .onSuccess { profile ->
+                        securityManager.clearFailedAttempts(clean)
+                        if (BuildConfig.IS_DEMO) {
+                            _isSessionVerified.value = true
+                            sessionAdmitted = true
+                            onSuccess()
+                            return@onSuccess
+                        }
+                        val localSid = securityManager.getLocalSessionId(profile.id)
+                        val remoteSid = profile.activeSessionId
+                        val expired = profile.sessionExpiresAt > 0L && System.currentTimeMillis() >= profile.sessionExpiresAt
+                        if (_securityPolicy.value.singleDeviceEnabled && remoteSid.isNotBlank() && remoteSid != localSid && !expired) {
+                            _pendingSessionConflict.value = PendingSessionConflict(
+                                uid = profile.id,
+                                user = profile,
+                                existingSessionId = remoteSid,
+                                deviceLabel = profile.activeSessionDevice.ifBlank { "Another Device" },
+                                lastActivityAt = profile.activeSessionLastActivityAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                approxLocation = profile.activeSessionLocation
+                            )
+                            _isSessionVerified.value = false
+                            onError("")
+                        } else {
+                            securityManager.createOrReplaceSession(profile, branchName(profile.branchId), _securityPolicy.value)
+                                .onSuccess { ses ->
+                                    _currentSessionId.value = ses.id
+                                    _isSessionVerified.value = true
+                                    sessionAdmitted = true
+                                    onSuccess()
+                                }
+                                .onFailure { onError(it.message ?: "Failed to initialize session.") }
+                        }
+                    }
+                    .onFailure {
+                        if (!BuildConfig.IS_DEMO) {
+                            val lockedMs = securityManager.recordFailedAttempt(clean, _securityPolicy.value)
+                            val lockNote = if (lockedMs > 0L) {
+                                " Account temporarily locked for ${((lockedMs + 59_999L) / 60_000L)} minute(s)."
+                            } else ""
+                            onError((it.message ?: "Invalid email or password.") + lockNote)
+                        } else {
+                            onError(it.message ?: "Invalid email or password.")
+                        }
+                    }
+            } finally {
+                loginInFlight = false
+            }
+        }
+    }
+
+    fun confirmReplaceSession(onSuccess: () -> Unit, onError: (String) -> Unit) {
+        val conflict = _pendingSessionConflict.value ?: return
+        viewModelScope.launch {
+            securityManager.createOrReplaceSession(
+                user = conflict.user,
+                branchName = branchName(conflict.user.branchId),
+                policy = _securityPolicy.value,
+                replaceExistingSessionId = conflict.existingSessionId
+            ).onSuccess { ses ->
+                _pendingSessionConflict.value = null
+                _currentSessionId.value = ses.id
+                _isSessionVerified.value = true
+                sessionAdmitted = true
+                showMessage("Previous device session closed. You are now signed in.")
+                onSuccess()
+            }.onFailure { onError(it.message ?: "Could not replace active session.") }
+        }
+    }
+
+    fun cancelPendingSessionConflict() {
+        _pendingSessionConflict.value = null
+        _isSessionVerified.value = false
+        sessionAdmitted = false
+        authRepo.logout()
+    }
+
+    fun dismissSessionEndedNotice() {
+        _sessionEndedNotice.value = null
+    }
+
+    fun logoutAllDevices(targetUser: StaffUser? = null) {
+        val actor = currentUser.value ?: return
+        val target = targetUser ?: actor
+        val isSelf = target.id == actor.id
+        if (!isSelf && !UserRole.isSuperAdminOrOwner(actor.role)) {
+            showMessage("Only Super Admin can terminate other users' sessions.")
+            return
+        }
+        viewModelScope.launch {
+            val status = if (isSelf) SessionStatus.LOGGED_OUT else SessionStatus.TERMINATED_BY_ADMIN
+            val reason = if (isSelf) "Logged out from all devices by user" else "Terminated by admin (${actor.name})"
+            if (!BuildConfig.IS_DEMO) {
+                securityManager.revokeAllSessionsForUser(target, status, reason)
+                securityManager.appendAuditEvent(
+                    eventType = if (isSelf) "Logout All Devices" else "Admin Force Logout",
+                    user = target,
+                    actor = actor,
+                    details = "$reason."
+                )
+            }
+            if (isSelf) {
+                securityManager.clearLocalSessionId(target.id)
+                sessionAdmitted = false
+                _isSessionVerified.value = false
+                _currentSessionId.value = ""
+                _sessionEndedNotice.value = "Logged Out" to "All active sessions associated with your account have been closed."
+                authRepo.logout()
+            } else {
+                showMessage("Force logged out ${target.name}.")
+            }
+        }
+    }
+
+    fun terminateSpecificSession(session: UserSessionRecord) {
+        val actor = currentUser.value ?: return
+        val isSelf = session.userId == actor.id
+        if (!isSelf && !UserRole.isSuperAdminOrOwner(actor.role)) {
+            showMessage("Only Super Admin can terminate other users' sessions.")
+            return
+        }
+        viewModelScope.launch {
+            if (!BuildConfig.IS_DEMO) {
+                val status = if (isSelf) SessionStatus.LOGGED_OUT else SessionStatus.TERMINATED_BY_ADMIN
+                val reason = if (isSelf) "Session closed by user" else "Terminated by admin (${actor.name})"
+                securityManager.terminateSession(session.userId, session.id, status, reason)
+                securityManager.appendAuditEvent(
+                    eventType = if (isSelf) "User Logout" else "Admin Force Logout",
+                    actor = actor,
+                    sessionId = session.id,
+                    details = "$reason (${session.deviceLabel})."
+                )
+            }
+            if (isSelf && session.id == _currentSessionId.value) {
+                logout()
+            } else {
+                showMessage("Session terminated.")
+            }
+        }
+    }
+
+    fun setUserBlockedStatus(targetUser: StaffUser, blocked: Boolean, reason: String = "") {
+        val actor = currentUser.value ?: return
+        if (!UserRole.isSuperAdminOrOwner(actor.role)) {
+            showMessage("Only Super Admin can block or restore user accounts.")
+            return
+        }
+        if (blocked && targetUser.id == actor.id) {
+            showMessage("You cannot block your own Super Admin account.")
+            return
+        }
+        viewModelScope.launch {
+            if (!BuildConfig.IS_DEMO) {
+                if (blocked) {
+                    securityManager.revokeAllSessionsForUser(
+                        targetUser,
+                        SessionStatus.BLOCKED,
+                        reason.ifBlank { "Account blocked by Super Admin" }
+                    )
+                }
+                runCatching {
+                    firestore.collection(Collections.USERS).document(targetUser.id).update(
+                        mapOf(
+                            "accountBlocked" to blocked,
+                            "blockedReason" to if (blocked) reason.ifBlank { "Blocked by Super Admin" } else "",
+                            "blockedAt" to if (blocked) System.currentTimeMillis() else 0L,
+                            "blockedBy" to if (blocked) actor.name else "",
+                            "status" to if (blocked) UserApprovalStatus.DISABLED else UserApprovalStatus.APPROVED
+                        )
+                    ).await()
+                }
+                securityManager.appendAuditEvent(
+                    eventType = if (blocked) "Account Blocked" else "Account Unblocked",
+                    user = targetUser,
+                    actor = actor,
+                    details = if (blocked) "Blocked. Reason: ${reason.ifBlank { "None" }}" else "Access restored."
+                )
+            }
+            showMessage(if (blocked) "${targetUser.name} blocked." else "${targetUser.name} restored.")
+        }
+    }
+
+    fun emergencyLogoutAllUsers(adminPassword: String, onDone: () -> Unit, onError: (String) -> Unit) {
+        val actor = currentUser.value ?: return onError("Not signed in.")
+        if (!UserRole.isSuperAdminOrOwner(actor.role)) return onError("Only Super Admin can execute emergency logout.")
+        val fbUser = firebaseAuth.currentUser
+        if (!BuildConfig.IS_DEMO && (fbUser == null || fbUser.email.isNullOrBlank())) {
+            return onError("Authentication session missing.")
+        }
+        viewModelScope.launch {
+            runCatching {
+                if (!BuildConfig.IS_DEMO && fbUser != null) {
+                    val cred = EmailAuthProvider.getCredential(fbUser.email!!, adminPassword)
+                    fbUser.reauthenticate(cred).await()
+                    staffUsers.value.forEach { u ->
+                        securityManager.revokeAllSessionsForUser(
+                            u,
+                            SessionStatus.TERMINATED_BY_ADMIN,
+                            "Emergency Logout All Users by ${actor.name}"
+                        )
+                    }
+                    securityManager.appendAuditEvent(
+                        eventType = "Emergency Logout All",
+                        actor = actor,
+                        details = "Closed active sessions across all branches (${staffUsers.value.size} users)."
+                    )
+                }
+                securityManager.clearLocalSessionId(actor.id)
+                sessionAdmitted = false
+                _isSessionVerified.value = false
+                _currentSessionId.value = ""
+                _sessionEndedNotice.value = "Emergency Logout Executed" to "All active sessions across all branches were closed."
+                authRepo.logout()
+            }.onSuccess { onDone() }.onFailure { onError(it.message ?: "Verification failed.") }
+        }
+    }
+
+    fun changeOwnPassword(currentPassword: String, newPassword: String, onDone: () -> Unit, onError: (String) -> Unit) {
+        val actor = currentUser.value ?: return onError("Not signed in.")
+        val check = securityManager.validateStrongPassword(newPassword, _securityPolicy.value)
+        if (!check.valid) return onError("Weak password: ${check.errors.joinToString(", ")}")
+        val fbUser = firebaseAuth.currentUser
+        if (BuildConfig.IS_DEMO) {
+            showMessage("Password updated (Demo mode).")
+            onDone()
+            return
+        }
+        if (fbUser == null || fbUser.email.isNullOrBlank()) return onError("Authentication session missing.")
+        viewModelScope.launch {
+            runCatching {
+                val cred = EmailAuthProvider.getCredential(fbUser.email!!, currentPassword)
+                fbUser.reauthenticate(cred).await()
+                fbUser.updatePassword(newPassword).await()
+                securityManager.revokeAllSessionsForUser(actor, SessionStatus.LOGGED_OUT, "Password changed")
+                securityManager.appendAuditEvent(
+                    eventType = "Password Changed",
+                    user = actor,
+                    actor = actor,
+                    details = "Password updated and active sessions revoked."
+                )
+                securityManager.clearLocalSessionId(actor.id)
+                sessionAdmitted = false
+                _isSessionVerified.value = false
+                _currentSessionId.value = ""
+                _sessionEndedNotice.value = "Password Updated" to "Please sign in with your new password."
+                authRepo.logout()
+            }.onSuccess { onDone() }.onFailure { onError(it.message ?: "Could not update password.") }
+        }
+    }
+
+    fun saveSecurityPolicy(policy: SecurityPolicyConfig) {
+        val actor = currentUser.value ?: return
+        if (!UserRole.isSuperAdminOrOwner(actor.role)) {
+            showMessage("Only Super Admin can update security settings.")
+            return
+        }
+        viewModelScope.launch {
+            securityManager.saveSecurityPolicy(policy, actor)
+                .onSuccess { showMessage("Security policy saved.") }
+                .onFailure { showMessage("Save failed: ${it.message}") }
         }
     }
 
@@ -795,7 +1233,25 @@ class MobiCartViewModel @Inject constructor(
     }
 
     fun logout() {
+        val user = currentUser.value
+        val sid = _currentSessionId.value
         _isPinUnlocked.value = false
+        sessionAdmitted = false
+        _isSessionVerified.value = false
+        _currentSessionId.value = ""
+        if (!BuildConfig.IS_DEMO && user != null) {
+            securityManager.clearLocalSessionId(user.id)
+            viewModelScope.launch {
+                securityManager.terminateSession(user.id, sid, SessionStatus.LOGGED_OUT, "User logged out")
+                securityManager.appendAuditEvent(
+                    eventType = "User Logout",
+                    user = user,
+                    actor = user,
+                    sessionId = sid,
+                    details = "User signed out on Android."
+                )
+            }
+        }
         authRepo.logout()
     }
 

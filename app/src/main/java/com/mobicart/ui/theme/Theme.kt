@@ -9,48 +9,62 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+/**
+ * Monochrome light design tokens synced with the finalized MobiCart Web Application.
+ * Existing color property names are preserved for backward compatibility across all screens.
+ */
 object MobiColors {
-    val IndigoPrimary = Color(0xFF1E3A8A)
-    val TealAccent = Color(0xFF0D9488)
-    val AmberWarning = Color(0xFFD97706)
-    val EmeraldSuccess = Color(0xFF059669)
-    val RoseDanger = Color(0xFFDC2626)
-    val SlateSurface = Color(0xFFF8FAFC)
-    val SlateBorder = Color(0xFFCBD5E1)
-    val TextPrimary = Color(0xFF0F172A)
-    val TextMuted = Color(0xFF475569)
+    val IndigoPrimary = Color(0xFF171717)      // Primary Charcoal
+    val TealAccent = Color(0xFF23613D)         // Muted Emerald Accent
+    val AmberWarning = Color(0xFF855500)       // Soft Amber Label
+    val AmberBg = Color(0xFFFFF1D6)            // Soft Amber Pill Bg
+    val EmeraldSuccess = Color(0xFF23613D)     // Muted Emerald Profit/Success
+    val EmeraldBg = Color(0xFFDCF2E4)          // Soft Emerald Pill Bg
+    val RoseDanger = Color(0xFFA52A2A)         // Muted Red Loss/Danger
+    val RoseBg = Color(0xFFFDE3E3)             // Soft Red Pill Bg
+    val SlateSurface = Color(0xFFF7F7F7)       // App Background Canvas
+    val SurfaceCard = Color(0xFFFFFFFF)        // Primary Card Surface
+    val SurfaceSubtle = Color(0xFFEFEFEF)      // Secondary / Table Shell Surface
+    val SlateBorder = Color(0xFFDCDCDC)        // Crisp Hairline Border
+    val TextPrimary = Color(0xFF171717)        // Primary Ink
+    val TextMuted = Color(0xFF646464)          // Secondary Ink
 }
 
 private val LightColors = lightColorScheme(
     primary = MobiColors.IndigoPrimary,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = MobiColors.TealAccent,
+    primaryContainer = Color(0xFFE5E5E5),
+    onPrimaryContainer = Color(0xFF171717),
+    secondary = Color(0xFF3B3B3B),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCCFBF1),
-    onSecondaryContainer = Color(0xFF115E59),
+    secondaryContainer = MobiColors.EmeraldBg,
+    onSecondaryContainer = MobiColors.EmeraldSuccess,
     tertiary = MobiColors.AmberWarning,
+    tertiaryContainer = MobiColors.AmberBg,
+    onTertiaryContainer = MobiColors.AmberWarning,
     background = MobiColors.SlateSurface,
     onBackground = MobiColors.TextPrimary,
-    surface = Color.White,
+    surface = MobiColors.SurfaceCard,
     onSurface = MobiColors.TextPrimary,
-    surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF334155),
+    surfaceVariant = MobiColors.SurfaceSubtle,
+    onSurfaceVariant = Color(0xFF525252),
     outline = MobiColors.SlateBorder,
-    error = MobiColors.RoseDanger
+    outlineVariant = Color(0xFFE8E8E8),
+    error = MobiColors.RoseDanger,
+    errorContainer = MobiColors.RoseBg,
+    onErrorContainer = MobiColors.RoseDanger
 )
 
 private val MobiTypography = Typography(
     titleLarge = TextStyle(fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.ExtraBold, color = MobiColors.TextPrimary),
     titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold, color = MobiColors.TextPrimary),
     titleSmall = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = MobiColors.TextPrimary),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, color = MobiColors.TextPrimary),
+    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, color = MobiColors.TextPrimary),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = MobiColors.TextPrimary),
-    bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal, color = MobiColors.TextMuted),
-    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold),
+    bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal, color = MobiColors.TextMuted),
+    labelLarge = TextStyle(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold),
-    labelSmall = TextStyle(fontSize = 11.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, color = MobiColors.TextMuted)
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, color = MobiColors.TextMuted)
 )
 
 @Composable

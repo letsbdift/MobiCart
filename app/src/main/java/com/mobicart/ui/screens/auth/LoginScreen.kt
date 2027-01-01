@@ -1,7 +1,9 @@
 package com.mobicart.ui.screens.auth
 
 import android.app.Activity
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,358 +16,381 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mobicart.BuildConfig
 import com.mobicart.R
+import com.mobicart.data.model.PendingSessionConflict
 import com.mobicart.data.model.StaffUser
 import com.mobicart.data.model.UserRole
 import com.mobicart.ui.theme.MobiColors
+import com.mobicart.util.Formatters
 
+/**
+ * Monochrome Password-Only Login Screen synced with finalized MobiCart Web App.
+ * Public signup and SMS OTP are disabled; strictly Firebase Spark-tier compatible.
+ */
 @Composable
 fun LoginScreen(
     onLogin: (email: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
-    onRegister: (name: String, email: String, phone: String, pass: String, requestedRole: String, onSuccess: (StaffUser) -> Unit, onError: (String) -> Unit) -> Unit,
+    onRegister: (name: String, email: String, phone: String, pass: String, requestedRole: String, onSuccess: (StaffUser) -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _, _, _, _, _ -> },
     onForgotPassword: (email: String) -> Unit,
-    onSendOtp: (phone: String, activity: Activity?, onCodeSent: (String) -> Unit, onAutoVerified: () -> Unit, onError: (String) -> Unit) -> Unit,
-    onVerifyOtp: (phone: String, otp: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+    onSendOtp: (phone: String, activity: Activity?, onCodeSent: (String) -> Unit, onAutoVerified: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onVerifyOtp: (phone: String, otp: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _, _ -> },
     onDemoRolePick: (StaffUser) -> Unit,
-    onAuthenticated: () -> Unit
+    onAuthenticated: () -> Unit,
+    pendingConflict: PendingSessionConflict? = null,
+    onConfirmReplaceSession: (onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _ -> },
+    onCancelConflict: () -> Unit = {},
+    sessionEndedNotice: Pair<String, String>? = null,
+    onDismissNotice: () -> Unit = {}
 ) {
-    val activity = LocalContext.current as? Activity
-    var authTab by remember { mutableStateOf(0) } // 0 = Email, 1 = Mobile OTP, 2 = Register
-    var name by remember { mutableStateOf("") }
+    var resetMode by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf(if (BuildConfig.IS_DEMO) "owner@mobicart.in" else "") }
-    var phone by remember { mutableStateOf(if (BuildConfig.IS_DEMO) "9845022334" else "") }
     var password by remember { mutableStateOf(if (BuildConfig.IS_DEMO) "demo1234" else "") }
-    var requestedRole by remember { mutableStateOf(UserRole.STAFF) }
-    var otpCode by remember { mutableStateOf("") }
-    var otpSent by remember { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.mobicart_logo),
-            contentDescription = "MobiCart Logo",
-            contentScale = ContentScale.Crop,
+    // Existing Active Device Detection Popup
+    if (pendingConflict != null) {
+        var conflictBusy by remember { mutableStateOf(false) }
+        var conflictErr by remember { mutableStateOf<String?>(null) }
+
+        Box(
             modifier = Modifier
-                .size(84.dp)
-                .clip(RoundedCornerShape(20.dp))
-        )
-        Spacer(Modifier.height(8.dp))
-        Text("MobiCart", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(
-            "Mobile Buy, Sell & Multi-Branch Suite",
-            style = MaterialTheme.typography.bodySmall,
-            color = MobiColors.TextMuted
-        )
-
-        if (BuildConfig.IS_DEMO) {
-            Spacer(Modifier.height(10.dp))
+                .fillMaxSize()
+                .background(MobiColors.SlateSurface)
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Surface(
-                color = MobiColors.TealAccent.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, MobiColors.SlateBorder),
+                shadowElevation = 4.dp
             ) {
-                Text(
-                    "OFFLINE DEMO MODE (SQLite + Gson)",
-                    color = MobiColors.TealAccent,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
+                Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            color = MobiColors.AmberBg,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Security, contentDescription = null, tint = MobiColors.AmberWarning)
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Account Already Logged In", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                            Text("Single-device session protection active", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        }
+                    }
 
-        Spacer(Modifier.height(18.dp))
+                    Text(
+                        "Your account is currently active on another device. Only one active session is allowed per user at a time.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF3B3B3B)
+                    )
 
-        TabRow(selectedTabIndex = authTab) {
-            Tab(selected = authTab == 0, onClick = { authTab = 0; errorMsg = null }, text = { Text("Email") })
-            Tab(selected = authTab == 1, onClick = { authTab = 1; errorMsg = null }, text = { Text("Mobile OTP") })
-            Tab(selected = authTab == 2, onClick = { authTab = 2; errorMsg = null }, text = { Text("Register") })
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when (authTab) {
-                    0 -> {
-                        if (infoMsg != null) {
-                            Surface(
-                                color = MobiColors.TealAccent.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Default.HourglassTop, contentDescription = null, tint = MobiColors.TealAccent, modifier = Modifier.size(18.dp))
-                                    Text(infoMsg!!, color = MobiColors.TealAccent, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Surface(
+                        color = MobiColors.SlateSurface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color(0xFFE5E5E5)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(16.dp), tint = MobiColors.TextMuted)
+                                Text("Device: ${pendingConflict.deviceLabel}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MobiColors.TextPrimary)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp), tint = MobiColors.TextMuted)
+                                Text("Last Activity: ${Formatters.dateTime(pendingConflict.lastActivityAt)}", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextPrimary)
+                            }
+                            if (pendingConflict.approxLocation.isNotBlank()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp), tint = MobiColors.TextMuted)
+                                    Text(pendingConflict.approxLocation, style = MaterialTheme.typography.bodySmall, color = MobiColors.TextPrimary)
                                 }
                             }
                         }
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { email = it; errorMsg = null; infoMsg = null },
-                            label = { Text("Email") },
-                            leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                    }
+
+                    if (!conflictErr.isNullOrBlank()) {
+                        Surface(color = MobiColors.RoseBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(conflictErr!!, color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            conflictBusy = true
+                            conflictErr = null
+                            onConfirmReplaceSession(
+                                {
+                                    conflictBusy = false
+                                    onAuthenticated()
+                                },
+                                { err ->
+                                    conflictBusy = false
+                                    conflictErr = err
+                                }
+                            )
+                        },
+                        enabled = !conflictBusy,
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(containerColor = MobiColors.IndigoPrimary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        if (conflictBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        else Text("Logout Other Device & Continue", fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = onCancelConflict,
+                        enabled = !conflictBusy,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Text("Cancel Login", fontWeight = FontWeight.SemiBold, color = MobiColors.TextPrimary)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MobiColors.SlateSurface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                color = MobiColors.SurfaceSubtle,
+                border = BorderStroke(1.dp, MobiColors.SlateBorder)
+            ) {
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.mobicart_logo),
+                            contentDescription = "MobiCart Logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
                         )
+                        Column {
+                            Text("MobiCart Trade Portal", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                            Text("Multi-Branch Operations • Secure Sign In", style = MaterialTheme.typography.bodySmall, color = MobiColors.TextMuted)
+                        }
+                    }
+
+                    if (BuildConfig.IS_DEMO) {
+                        Surface(
+                            color = MobiColors.EmeraldBg,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                "OFFLINE DEMO MODE (SQLite + Gson)",
+                                color = MobiColors.EmeraldSuccess,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (sessionEndedNotice != null) {
+                        Surface(
+                            color = MobiColors.RoseBg,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Color(0xFFDFC4C4)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(sessionEndedNotice.first, color = MobiColors.RoseDanger, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+                                    Text(sessionEndedNotice.second, color = Color(0xFF6B2121), style = MaterialTheme.typography.bodySmall)
+                                }
+                                IconButton(onClick = onDismissNotice, modifier = Modifier.size(24.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp), tint = MobiColors.RoseDanger)
+                                }
+                            }
+                        }
+                    }
+
+                    if (!errorMsg.isNullOrBlank()) {
+                        Surface(color = MobiColors.RoseBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(errorMsg!!, color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(12.dp))
+                        }
+                    }
+
+                    if (!infoMsg.isNullOrBlank()) {
+                        Surface(color = MobiColors.EmeraldBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(infoMsg!!, color = MobiColors.EmeraldSuccess, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(12.dp))
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it; errorMsg = null; infoMsg = null },
+                        label = { Text("Registered Email Address") },
+                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.White,
+                            unfocusedContainerColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (!resetMode) {
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it; errorMsg = null; infoMsg = null },
                             label = { Text("Password") },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                            visualTransformation = PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showPassword) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        if (errorMsg != null) {
-                            Text(errorMsg!!, color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Button(
-                            onClick = {
+                    }
+
+                    Button(
+                        onClick = {
+                            onDismissNotice()
+                            errorMsg = null
+                            infoMsg = null
+                            if (resetMode) {
+                                onForgotPassword(email)
+                                infoMsg = "If an account exists for that email address, a password reset link has been sent."
+                                resetMode = false
+                            } else {
                                 isLoading = true
-                                infoMsg = null
                                 onLogin(
                                     email,
                                     password,
-                                    { isLoading = false; onAuthenticated() },
-                                    { err -> isLoading = false; errorMsg = err }
-                                )
-                            },
-                            enabled = !isLoading && email.isNotBlank() && password.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (isLoading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Text("Sign In")
-                        }
-                        TextButton(
-                            enabled = email.isNotBlank(),
-                            onClick = { onForgotPassword(email) },
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text("Forgot Password?")
-                        }
-                    }
-
-                    1 -> {
-                        OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it.filter { c -> c.isDigit() || c == '+' }.take(13); errorMsg = null },
-                            label = { Text("Mobile Number (+91)") },
-                            leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (otpSent) {
-                            OutlinedTextField(
-                                value = otpCode,
-                                onValueChange = { otpCode = it.filter { c -> c.isDigit() }.take(6); errorMsg = null },
-                                label = { Text(if (BuildConfig.IS_DEMO) "Enter OTP (Demo: 123456)" else "Enter 6-Digit OTP") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (errorMsg != null) {
-                            Text(errorMsg!!, color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (!otpSent) {
-                            Button(
-                                enabled = phone.filter { it.isDigit() }.length >= 10 && !isLoading,
-                                onClick = {
-                                    isLoading = true
-                                    onSendOtp(
-                                        phone,
-                                        activity,
-                                        {
-                                            isLoading = false
-                                            otpSent = true
-                                        },
-                                        {
-                                            isLoading = false
-                                            onAuthenticated()
-                                        },
-                                        { err ->
-                                            isLoading = false
-                                            errorMsg = err
-                                        }
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Send OTP")
-                            }
-                        } else {
-                            Button(
-                                enabled = otpCode.length == 6 && !isLoading,
-                                onClick = {
-                                    isLoading = true
-                                    onVerifyOtp(
-                                        phone,
-                                        otpCode,
-                                        { isLoading = false; onAuthenticated() },
-                                        { err -> isLoading = false; errorMsg = err }
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Verify & Sign In")
-                            }
-                        }
-                    }
-
-                    else -> {
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it; errorMsg = null },
-                            label = { Text("Full Name / Staff Name") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it; errorMsg = null },
-                            label = { Text("Mobile Number") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { email = it; errorMsg = null },
-                            label = { Text("Email") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it; errorMsg = null },
-                            label = { Text("Password (min 6 chars)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text("Requested Role", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = requestedRole == UserRole.STAFF,
-                                onClick = { requestedRole = UserRole.STAFF },
-                                label = { Text("Seller") },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = requestedRole == UserRole.FLOOR_STAFF,
-                                onClick = { requestedRole = UserRole.FLOOR_STAFF },
-                                label = { Text("Staff") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = requestedRole == UserRole.CASHIER,
-                                onClick = { requestedRole = UserRole.CASHIER },
-                                label = { Text("Cashier") },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = requestedRole == UserRole.ADMIN,
-                                onClick = { requestedRole = UserRole.ADMIN },
-                                label = { Text("Branch Admin") },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Text(
-                            "New signups require Admin approval before sign-in.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MobiColors.TextMuted
-                        )
-                        if (errorMsg != null) {
-                            Text(errorMsg!!, color = MobiColors.RoseDanger, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Button(
-                            enabled = !isLoading && name.isNotBlank() && email.isNotBlank() && password.length >= 6,
-                            onClick = {
-                                isLoading = true
-                                errorMsg = null
-                                infoMsg = null
-                                onRegister(
-                                    name,
-                                    email,
-                                    phone,
-                                    password,
-                                    requestedRole,
-                                    { createdUser ->
+                                    {
                                         isLoading = false
-                                        if (createdUser.isPending()) {
-                                            password = ""
-                                            authTab = 0
-                                            infoMsg = "Account created for ${createdUser.email}. Pending Admin approval before sign-in."
-                                        } else {
-                                            onAuthenticated()
-                                        }
+                                        onAuthenticated()
                                     },
-                                    { err -> isLoading = false; errorMsg = err }
+                                    { err ->
+                                        isLoading = false
+                                        if (err.isNotBlank()) errorMsg = err
+                                    }
                                 )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (isLoading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Text("Create Account")
-                        }
+                            }
+                        },
+                        enabled = !isLoading && email.isNotBlank() && (resetMode || password.isNotBlank()),
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(containerColor = MobiColors.IndigoPrimary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        if (isLoading) CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        else Text(if (resetMode) "Send Reset Link" else "Sign In", fontWeight = FontWeight.Bold)
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(14.dp), tint = MobiColors.EmeraldSuccess)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Protected by Single-Device Session Security", style = MaterialTheme.typography.labelSmall, color = Color(0xFF525252))
+                    }
+
+                    TextButton(
+                        onClick = {
+                            errorMsg = null
+                            infoMsg = null
+                            resetMode = !resetMode
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(if (resetMode) "Back to Sign In" else "Forgot Password?", color = MobiColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Text(
+                        "Public signup is disabled. Accounts are created by the Super Admin.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MobiColors.TextMuted,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
                 }
             }
-        }
 
-        if (BuildConfig.IS_DEMO) {
-            Spacer(Modifier.height(16.dp))
-            Text("Quick Demo Role Switcher", style = MaterialTheme.typography.labelMedium, color = MobiColors.TextMuted)
-            Spacer(Modifier.height(6.dp))
-            val roles = listOf(
-                StaffUser("user-super", "Vikramaditya (Super Admin)", "superadmin@mobicart.in", "+91 98450 00001", UserRole.SUPER_ADMIN, "ALL"),
-                StaffUser("user-owner", "Aarav (Owner - All Branches)", "owner@mobicart.in", "+91 98450 22334", UserRole.OWNER, "ALL"),
-                StaffUser("user-admin-kora", "Neha (Admin - Koramangala)", "neha@mobicart.in", "+91 98450 22335", UserRole.ADMIN, "branch-kora"),
-                StaffUser("user-floor-staff", "Ananya (Staff - Koramangala)", "staff@mobicart.in", "+91 98450 77881", UserRole.FLOOR_STAFF, "branch-kora"),
-                StaffUser("user-cashier", "Karthik (Cashier - Koramangala)", "cashier@mobicart.in", "+91 98450 77882", UserRole.CASHIER, "branch-kora"),
-                StaffUser("user-staff-indi", "Rohan (Seller - Daily Ops Only)", "rohan@mobicart.in", "+91 98450 55667", UserRole.STAFF, "branch-indi")
-            )
-            roles.forEach { roleUser ->
-                OutlinedButton(
-                    onClick = {
-                        onDemoRolePick(roleUser)
-                        onAuthenticated()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp)
-                ) {
-                    Icon(
-                        if (UserRole.isSeller(roleUser.role)) Icons.Default.Person else Icons.Default.VerifiedUser,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(roleUser.name)
+            if (BuildConfig.IS_DEMO) {
+                Spacer(Modifier.height(16.dp))
+                Text("Quick Demo Role Switcher", style = MaterialTheme.typography.labelMedium, color = MobiColors.TextMuted)
+                Spacer(Modifier.height(6.dp))
+                val roles = listOf(
+                    StaffUser("user-super", "Vikramaditya (Super Admin)", "superadmin@mobicart.in", "+91 98450 00001", UserRole.SUPER_ADMIN, roleId = "role-super-admin", branchId = "ALL"),
+                    StaffUser("user-owner", "Aarav (Owner - All Branches)", "owner@mobicart.in", "+91 98450 22334", UserRole.OWNER, roleId = "role-owner", branchId = "ALL"),
+                    StaffUser("user-bm", "Neha (Branch Manager)", "neha@mobicart.in", "+91 98450 22335", UserRole.BRANCH_MANAGER, roleId = "role-branch-manager", branchId = "branch-kora"),
+                    StaffUser("user-sales", "Rohan (Sales Person)", "rohan@mobicart.in", "+91 98450 55667", UserRole.SALES_PERSON, roleId = "role-sales-person", branchId = "branch-indi")
+                )
+                roles.forEach { roleUser ->
+                    OutlinedButton(
+                        onClick = {
+                            onDemoRolePick(roleUser)
+                            onAuthenticated()
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                    ) {
+                        Icon(
+                            if (UserRole.isSeller(roleUser.role)) Icons.Default.Person else Icons.Default.VerifiedUser,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(roleUser.name)
+                    }
                 }
             }
         }

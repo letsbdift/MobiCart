@@ -8,13 +8,14 @@ enum class PermissionAction(val label: String) {
     CREATE("Create"),
     EDIT("Edit"),
     DELETE("Delete"),
-    APPROVE("Approve")
+    APPROVE("Approve"),
+    EXPORT("Export")
 }
 
 enum class AppModuleKey(val key: String, val displayName: String) {
     DASHBOARD_ANALYTICS("dashboard_analytics", "Dashboard & Analytics"),
-    BUY_PHONE("buy_phone", "Buy Phone"),
-    SELL_PHONE("sell_phone", "Sell Phone"),
+    BUY_PHONE("buy_phone", "Buy Mobile"),
+    SELL_PHONE("sell_phone", "Sell Mobile"),
     DEALER_BUY("dealer_buy", "Dealer Buy"),
     DUES_MANAGEMENT("dues_management", "Dues Management"),
     PARTIAL_DUE_PAYMENTS("partial_due_payments", "Partial Due Payments"),
@@ -24,7 +25,11 @@ enum class AppModuleKey(val key: String, val displayName: String) {
     TRANSACTION_HISTORY("transaction_history", "Transaction History"),
     NOTIFICATIONS_FOLLOWUPS("notifications_followups", "Notifications & Follow-ups"),
     BUY_BACK_GUESS("buy_back_guess", "Guess Buyback"),
-    PHONE_CHECK("phone_check", "Phone check")
+    PHONE_CHECK("phone_check", "Phone Check"),
+    REPAIR_DESK("repair_desk", "Service Desk"),
+    CASH_REGISTER("cash_register", "Cash & Wallet"),
+    GST_COMPLIANCE("gst_compliance", "GST Compliance"),
+    AUDIT_TRAIL("audit_trail", "Audit Trail")
 }
 
 enum class CalendarPermissionAction(val key: String, val label: String) {
@@ -49,7 +54,8 @@ data class ModulePermissionSet(
     var create: Boolean = false,
     var edit: Boolean = false,
     var delete: Boolean = false,
-    var approve: Boolean = false
+    var approve: Boolean = false,
+    var export: Boolean = false
 ) {
     fun allows(action: PermissionAction): Boolean = when (action) {
         PermissionAction.VIEW -> view
@@ -57,6 +63,7 @@ data class ModulePermissionSet(
         PermissionAction.EDIT -> edit
         PermissionAction.DELETE -> delete
         PermissionAction.APPROVE -> approve
+        PermissionAction.EXPORT -> export
     }
 
     fun withAction(action: PermissionAction, enabled: Boolean): ModulePermissionSet = when (action) {
@@ -65,11 +72,12 @@ data class ModulePermissionSet(
         PermissionAction.EDIT -> copy(edit = enabled)
         PermissionAction.DELETE -> copy(delete = enabled)
         PermissionAction.APPROVE -> copy(approve = enabled)
+        PermissionAction.EXPORT -> copy(export = enabled)
     }
 
     companion object {
-        fun full() = ModulePermissionSet(view = true, create = true, edit = true, delete = true, approve = true)
-        fun viewCreateEditApprove() = ModulePermissionSet(view = true, create = true, edit = true, delete = false, approve = true)
+        fun full() = ModulePermissionSet(view = true, create = true, edit = true, delete = true, approve = true, export = true)
+        fun viewCreateEditApprove() = ModulePermissionSet(view = true, create = true, edit = true, delete = false, approve = true, export = true)
         fun viewOnly() = ModulePermissionSet(view = true)
         fun viewAndCreate() = ModulePermissionSet(view = true, create = true)
     }
@@ -290,7 +298,60 @@ object DefaultRoles {
         )
     )
 
-    val builtInList = listOf(superAdmin, owner, admin, staff, cashier, seller)
+    val branchManager = RoleDefinition(
+        id = "role-branch-manager",
+        name = UserRole.BRANCH_MANAGER,
+        description = "Branch Manager (Assigned branch operations, inventory, service desk & cash/wallet)",
+        isSystemRole = true,
+        branchRestriction = "ASSIGNED_BRANCH_ONLY",
+        storeRestriction = "ASSIGNED_STORE_ONLY",
+        canViewPurchaseAmounts = true,
+        canViewSellingPrices = true,
+        canViewProfitMargins = true,
+        canViewOutstandingDues = true,
+        modulePermissions = AppModuleKey.entries
+            .filter { it != AppModuleKey.AUDIT_TRAIL }
+            .associate { it.key to ModulePermissionSet.viewCreateEditApprove() },
+        calendarPermissions = CalendarPermissions(
+            viewCalendar = true,
+            createReminder = true,
+            editReschedule = true,
+            completeApprove = true,
+            deleteReminder = false,
+            selectCustomTransactionDates = false
+        )
+    )
+
+    val salesPerson = RoleDefinition(
+        id = "role-sales-person",
+        name = UserRole.SALES_PERSON,
+        description = "Sales Person (Assigned branch buy/sell, stock search, service tickets & own txns)",
+        isSystemRole = true,
+        branchRestriction = "ASSIGNED_BRANCH_ONLY",
+        storeRestriction = "ASSIGNED_STORE_ONLY",
+        canViewPurchaseAmounts = false,
+        canViewSellingPrices = true,
+        canViewProfitMargins = false,
+        canViewOutstandingDues = false,
+        modulePermissions = mapOf(
+            AppModuleKey.DASHBOARD_ANALYTICS.key to ModulePermissionSet.viewOnly(),
+            AppModuleKey.BUY_PHONE.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.SELL_PHONE.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.INVENTORY_MANAGEMENT.key to ModulePermissionSet.viewOnly(),
+            AppModuleKey.REPAIR_DESK.key to ModulePermissionSet.viewAndCreate(),
+            AppModuleKey.CASH_REGISTER.key to ModulePermissionSet.viewAndCreate()
+        ),
+        calendarPermissions = CalendarPermissions(
+            viewCalendar = true,
+            createReminder = true,
+            editReschedule = false,
+            completeApprove = false,
+            deleteReminder = false,
+            selectCustomTransactionDates = false
+        )
+    )
+
+    val builtInList = listOf(superAdmin, branchManager, salesPerson, owner, admin, staff, cashier, seller)
 
     fun resolveRoleForUser(user: StaffUser?, roles: List<RoleDefinition>): RoleDefinition {
         val pool = if (roles.isNotEmpty()) roles else builtInList

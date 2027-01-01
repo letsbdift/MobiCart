@@ -42,14 +42,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val CanvasBg = Color(0xFFF4F7FB)
-private val NavyTop = Color(0xFF0F172A)
-private val NavyBottom = Color(0xFF1E293B)
+private val CanvasBg = Color(0xFFF7F7F7)
+private val NavyTop = Color(0xFF171717)
+private val NavyBottom = Color(0xFF262626)
 private val GlassCardBg = Color(0x1FFFFFFF)
-private val BuyCustomerBg = Color(0xFFECFDF5)
-private val BuyDealerBg = Color(0xFFF0FDFA)
-private val SellCustomerBg = Color(0xFFEEF2FF)
-private val SellDealerBg = Color(0xFFF1F5F9)
+private val BuyCustomerBg = Color(0xFFDCF2E4)
+private val BuyDealerBg = Color(0xFFEFEFEF)
+private val SellCustomerBg = Color(0xFFE5E5E5)
+private val SellDealerBg = Color(0xFFF4F4F4)
 
 @Composable
 fun DashboardScreen(

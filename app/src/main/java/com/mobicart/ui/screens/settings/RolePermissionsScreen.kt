@@ -390,11 +390,25 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                                         vm.approvePendingUser(u, targetRole, selectedBranch)
                                     }
                                 }) { Text(if (u.isApproved()) "Apply Role & Branch" else "Re-Approve User") }
+                                if (UserRole.isSuperAdminOrOwner(currentUser?.role) && u.activeSessionId.isNotBlank()) {
+                                    TextButton(
+                                        onClick = { vm.logoutAllDevices(u) },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MobiColors.AmberWarning)
+                                    ) { Text("Force Logout") }
+                                }
                                 if (u.isApproved() && currentUser?.id != u.id) {
                                     TextButton(
                                         onClick = { vm.rejectPendingUser(u) },
                                         colors = ButtonDefaults.textButtonColors(contentColor = MobiColors.RoseDanger)
                                     ) { Text("Revoke") }
+                                }
+                                if (UserRole.isSuperAdminOrOwner(currentUser?.role) && currentUser?.id != u.id) {
+                                    TextButton(
+                                        onClick = {
+                                            vm.setUserBlockedStatus(u, !u.accountBlocked, if (u.accountBlocked) "" else "Blocked from Roles & Permissions")
+                                        },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = if (u.accountBlocked) MobiColors.EmeraldSuccess else MobiColors.RoseDanger)
+                                    ) { Text(if (u.accountBlocked) "Restore" else "Block") }
                                 }
                             }
                             HorizontalDivider()
