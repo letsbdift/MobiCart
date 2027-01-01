@@ -492,7 +492,8 @@ class MobiCartViewModel @Inject constructor(
                 role.hasModulePermission(AppModuleKey.BUY_BACK_GUESS, PermissionAction.VIEW)
             Routes.CALENDAR_FOLLOWUPS -> role.calendarPermissions.viewCalendar ||
                 role.hasModulePermission(AppModuleKey.NOTIFICATIONS_FOLLOWUPS, PermissionAction.VIEW)
-            Routes.ROLE_PERMISSIONS, Routes.SECURITY_SETTINGS -> UserRole.isAdminOrOwner(role.name) && !isSellerRole.value
+            Routes.ROLE_PERMISSIONS -> UserRole.isAdminOrOwner(role.name) && !isSellerRole.value
+            Routes.SECURITY_SETTINGS -> UserRole.isSuperAdminOrOwner(role.name)
             Routes.MY_SHOP, Routes.CUSTOMERS, Routes.PENDING_ITEMS, Routes.SIM_SALE -> !isSellerRole.value
             else -> !isSellerRole.value
         }
@@ -1931,6 +1932,10 @@ class MobiCartViewModel @Inject constructor(
     }
 
     fun approvePendingUser(user: StaffUser, role: RoleDefinition, branchId: String) {
+        if (!UserRole.isSuperAdminOrOwner(currentUser.value?.role)) {
+            showMessage("Only Super Admin can approve users.")
+            return
+        }
         viewModelScope.launch {
             repo.approveUser(user, role, branchId, currentUser.value, activeRole.value)
                 .onSuccess { updated ->
@@ -1941,6 +1946,10 @@ class MobiCartViewModel @Inject constructor(
     }
 
     fun rejectPendingUser(user: StaffUser) {
+        if (!UserRole.isSuperAdminOrOwner(currentUser.value?.role)) {
+            showMessage("Only Super Admin can decline or revoke users.")
+            return
+        }
         viewModelScope.launch {
             repo.rejectUser(user, currentUser.value, activeRole.value)
                 .onSuccess { updated ->
@@ -1951,8 +1960,8 @@ class MobiCartViewModel @Inject constructor(
     }
 
     fun assignRoleToUser(user: StaffUser, role: RoleDefinition, branchId: String) {
-        if (!UserRole.isAdminOrOwner(activeRole.value.name) || isSellerRole.value) {
-            showMessage("Only Admins/Owners can assign roles.")
+        if (!UserRole.isSuperAdminOrOwner(currentUser.value?.role)) {
+            showMessage("Only Super Admin can assign user roles or branches.")
             return
         }
         viewModelScope.launch {
@@ -2014,6 +2023,10 @@ class MobiCartViewModel @Inject constructor(
     }
 
     fun saveBranch(branch: Branch, onDone: () -> Unit = {}) {
+        if (!UserRole.isSuperAdminOrOwner(currentUser.value?.role)) {
+            showMessage("Only Super Admin can create or edit branches.")
+            return
+        }
         viewModelScope.launch {
             repo.saveBranch(branch)
                 .onSuccess {
@@ -2025,8 +2038,18 @@ class MobiCartViewModel @Inject constructor(
     }
 
     fun saveShopConfig(config: ShopConfig) {
+        val effective = if (!UserRole.isSuperAdminOrOwner(currentUser.value?.role)) {
+            val cur = shopConfig.value
+            config.copy(
+                shopName = cur.shopName,
+                ownerName = cur.ownerName,
+                gstin = cur.gstin,
+                phone = cur.phone,
+                address = cur.address
+            )
+        } else config
         viewModelScope.launch {
-            repo.saveShopConfig(config)
+            repo.saveShopConfig(effective)
                 .onSuccess { showMessage("Shop settings saved") }
                 .onFailure { showMessage("Settings error: ${it.message}") }
         }

@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.mobicart.BuildConfig
 import com.mobicart.data.model.Branch
 import com.mobicart.data.model.SubscriptionPlan
+import com.mobicart.data.model.UserRole
 import com.mobicart.ui.components.DropdownField
 import com.mobicart.ui.theme.MobiColors
 import com.mobicart.ui.viewmodel.MobiCartViewModel
@@ -101,6 +102,7 @@ fun MyShopAndBranchesScreen(
     val branches by vm.branches.collectAsState()
     val transfers by vm.stockTransfers.collectAsState()
     val currentUser by vm.currentUser.collectAsState()
+    val isSuperAdmin = UserRole.isSuperAdminOrOwner(currentUser?.role)
     val activeModel by GeminiModelManager.activeModelFlow.collectAsState()
 
     var shopName by remember(shopConfig) { mutableStateOf(shopConfig.shopName) }
@@ -153,7 +155,7 @@ fun MyShopAndBranchesScreen(
         }
     }
 
-    if (showAddBranch) {
+    if (showAddBranch && isSuperAdmin) {
         var bName by remember { mutableStateOf("") }
         var bCode by remember { mutableStateOf("") }
         var bPhone by remember { mutableStateOf("") }
@@ -284,13 +286,21 @@ fun MyShopAndBranchesScreen(
         ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Business Profile, Billing & Staff PIN", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                OutlinedTextField(value = shopName, onValueChange = { shopName = it }, label = { Text("Shop Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = ownerName, onValueChange = { ownerName = it }, label = { Text("Owner") }, modifier = Modifier.weight(1f), singleLine = true)
-                    OutlinedTextField(value = gstin, onValueChange = { gstin = it }, label = { Text("GSTIN") }, modifier = Modifier.weight(1f), singleLine = true)
+                if (!isSuperAdmin) {
+                    Surface(color = MobiColors.AmberBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp), tint = MobiColors.AmberWarning)
+                            Text("Business Details are Super Admin Only (read-only for Branch Manager).", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
-                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = shopName, onValueChange = { shopName = it }, enabled = isSuperAdmin, label = { Text("Shop Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = ownerName, onValueChange = { ownerName = it }, enabled = isSuperAdmin, label = { Text("Owner") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(value = gstin, onValueChange = { gstin = it }, enabled = isSuperAdmin, label = { Text("GSTIN") }, modifier = Modifier.weight(1f), singleLine = true)
+                }
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, enabled = isSuperAdmin, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(value = address, onValueChange = { address = it }, enabled = isSuperAdmin, label = { Text("Address") }, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = defaultWarranty,
@@ -350,10 +360,18 @@ fun MyShopAndBranchesScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Store Branches (${branches.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { showAddBranch = true }) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add Branch")
+                    if (isSuperAdmin) {
+                        TextButton(onClick = { showAddBranch = true }) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Branch")
+                        }
+                    } else {
+                        AssistChip(
+                            onClick = {},
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            label = { Text("Super Admin Only", style = MaterialTheme.typography.labelSmall) }
+                        )
                     }
                 }
                 branches.forEach { b ->

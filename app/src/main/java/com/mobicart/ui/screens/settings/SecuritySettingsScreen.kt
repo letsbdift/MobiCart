@@ -227,6 +227,29 @@ fun SecuritySettingsScreen(vm: MobiCartViewModel) {
     val currentSid by vm.currentSessionId.collectAsState()
 
     val isSuper = UserRole.isSuperAdminOrOwner(currentUser?.role)
+    if (!isSuper) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(36.dp), tint = MobiColors.TextMuted)
+                    Text("Super Admin Only", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Security & Login Management is restricted exclusively to the Super Admin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MobiColors.TextMuted
+                    )
+                }
+            }
+        }
+        return
+    }
     var tab by remember { mutableStateOf(0) }
     val tabLabels = remember(isSuper) {
         if (isSuper) listOf("Policy", "My Session", "History", "Admin Control", "Audit Log")

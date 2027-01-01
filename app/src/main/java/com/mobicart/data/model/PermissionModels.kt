@@ -300,25 +300,16 @@ object DefaultRoles {
     val branchManager = RoleDefinition(
         id = "role-branch-manager",
         name = UserRole.BRANCH_MANAGER,
-        description = "Branch Manager (Assigned branch operations, inventory, service desk & cash/wallet)",
+        description = "Full operational parity with Super Admin across all branches & modules (excluding Branch, User, Security & Business Details)",
         isSystemRole = true,
-        branchRestriction = "ASSIGNED_BRANCH_ONLY",
-        storeRestriction = "ASSIGNED_STORE_ONLY",
+        branchRestriction = "ALL_BRANCHES",
+        storeRestriction = "ALL_STORES",
         canViewPurchaseAmounts = true,
         canViewSellingPrices = true,
         canViewProfitMargins = true,
         canViewOutstandingDues = true,
-        modulePermissions = AppModuleKey.entries
-            .filter { it != AppModuleKey.AUDIT_TRAIL }
-            .associate { it.key to ModulePermissionSet.viewCreateEditApprove() },
-        calendarPermissions = CalendarPermissions(
-            viewCalendar = true,
-            createReminder = true,
-            editReschedule = true,
-            completeApprove = true,
-            deleteReminder = false,
-            selectCustomTransactionDates = false
-        )
+        modulePermissions = allModulesFull(),
+        calendarPermissions = CalendarPermissions.full()
     )
 
     val salesPerson = RoleDefinition(

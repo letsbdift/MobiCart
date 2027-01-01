@@ -28,6 +28,7 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
     val branches by vm.branches.collectAsState()
     val currentUser by vm.currentUser.collectAsState()
     val activeRole by vm.activeRole.collectAsState()
+    val isSuperAdmin = UserRole.isSuperAdminOrOwner(currentUser?.role)
 
     var selectedRoleId by remember(roles) { mutableStateOf(roles.firstOrNull()?.id ?: DefaultRoles.seller.id) }
     val selectedRole = roles.firstOrNull { it.id == selectedRoleId } ?: roles.firstOrNull() ?: DefaultRoles.seller
@@ -81,10 +82,12 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Role & Permission Management", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            FilledTonalButton(onClick = { showNewRoleDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Custom Role")
+            if (isSuperAdmin) {
+                FilledTonalButton(onClick = { showNewRoleDialog = true }) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Custom Role")
+                }
             }
         }
 
@@ -125,7 +128,14 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                         )
                     }
                 }
-                if (pendingUsers.isEmpty()) {
+                if (!isSuperAdmin) {
+                    Surface(color = MobiColors.AmberBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(15.dp), tint = MobiColors.AmberWarning)
+                            Text("User Management (approvals, roles & accounts) is restricted exclusively to Super Admin.", style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else if (pendingUsers.isEmpty()) {
                     Text(
                         "No newly signed-up users awaiting approval.",
                         style = MaterialTheme.typography.bodySmall,
@@ -365,6 +375,7 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                                     )
                                 }
                             }
+                            if (isSuperAdmin) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DropdownField(
                                     label = "Role",
@@ -390,7 +401,7 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                                         vm.approvePendingUser(u, targetRole, selectedBranch)
                                     }
                                 }) { Text(if (u.isApproved()) "Apply Role & Branch" else "Re-Approve User") }
-                                if (UserRole.isSuperAdminOrOwner(currentUser?.role) && u.activeSessionId.isNotBlank()) {
+                                if (u.activeSessionId.isNotBlank()) {
                                     TextButton(
                                         onClick = { vm.logoutAllDevices(u) },
                                         colors = ButtonDefaults.textButtonColors(contentColor = MobiColors.AmberWarning)
@@ -402,7 +413,7 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                                         colors = ButtonDefaults.textButtonColors(contentColor = MobiColors.RoseDanger)
                                     ) { Text("Revoke") }
                                 }
-                                if (UserRole.isSuperAdminOrOwner(currentUser?.role) && currentUser?.id != u.id) {
+                                if (currentUser?.id != u.id) {
                                     TextButton(
                                         onClick = {
                                             vm.setUserBlockedStatus(u, !u.accountBlocked, if (u.accountBlocked) "" else "Blocked from Roles & Permissions")
@@ -410,6 +421,9 @@ fun RolePermissionsScreen(vm: MobiCartViewModel) {
                                         colors = ButtonDefaults.textButtonColors(contentColor = if (u.accountBlocked) MobiColors.EmeraldSuccess else MobiColors.RoseDanger)
                                     ) { Text(if (u.accountBlocked) "Restore" else "Block") }
                                 }
+                            }
+                            } else {
+                                Text("Role: ${u.role} • Branch: ${u.branchId.ifBlank { "ALL" }} (Super Admin Only to modify)", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
                             }
                             HorizontalDivider()
                         }
