@@ -29,6 +29,14 @@ enum class ImeiLookupState {
     ERROR
 }
 
+data class DeviceVariant(
+    val ram: String = "",
+    val storage: String = "",
+    val color: String = ""
+) {
+    fun displayLabel(): String = listOf(ram, storage, color).filter { it.isNotBlank() }.joinToString(" / ")
+}
+
 data class ImeiLookupResult(
     val state: ImeiLookupState,
     val imei: String,
@@ -42,6 +50,8 @@ data class ImeiLookupResult(
     val ram: String = "",
     val storage: String = "",
     val color: String = "",
+    val variant: String = "",
+    val variants: List<DeviceVariant> = emptyList(),
     val missingFields: List<String> = emptyList(),
     val baseBuybackPrice: Double = 0.0,
     val typicalRetailPrice: Double = 0.0,
@@ -55,7 +65,7 @@ data class ImeiLookupResult(
  *  1. Shared backend proxy (`BuildConfig.IMEI_API_URL`, API keys strictly server-side)
  *  2. Firestore `tac_catalog` exact 8-digit match
  *  3. Real 270,644-entry worldwide open TAC DB (`mkcommunication-pos.web.app/tac-db/<prefix3>.json`)
- *  4. Exact 8-digit built-in TacCatalog fallback (never guesses or invents specs)
+ *  4. Manual entry (ZERO hardcoded/dummy specs or prefix guesses)
  */
 @Singleton
 class ImeiLookupService @Inject constructor() {
@@ -265,16 +275,32 @@ class ImeiLookupService @Inject constructor() {
                         try { deferred.await() } finally { inflightBackend.remove(digits) }
                     }
                 }
-                if (code in 200..299 && body.isNotBlank()) {
+                if (code in 200..299 && body.trimStart().startsWith("{")) {
                     val obj = JSONObject(body)
                     if (obj.optBoolean("found", false)) {
                         val b = normalizeBrand(obj.optString("brand", ""))
                         val m = obj.optString("model", "").trim()
                         val mc = obj.optString("modelCode", "").trim()
                         val yr = obj.optString("releaseYear", "").trim()
-                        val ram = obj.optString("ram", "").trim()
-                        val sto = obj.optString("storage", "").trim()
-                        val col = obj.optString("color", "").trim()
+                        val parsedVariants = mutableListOf<DeviceVariant>()
+                        val variantsArr = obj.optJSONArray("variants")
+                        if (variantsArr != null) {
+                            for (idx in 0 until variantsArr.length()) {
+                                val v = variantsArr.optJSONObject(idx) ?: continue
+                                val vr = v.optString("ram", "").trim()
+                                val vs = v.optString("storage", "").trim()
+                                val vc = v.optString("color", v.optString("colour", "")).trim()
+                                if (vr.isNotBlank() || vs.isNotBlank() || vc.isNotBlank()) {
+                                    parsedVariants.add(DeviceVariant(vr, vs, vc))
+                                }
+                            }
+                        }
+                        val firstVar = parsedVariants.firstOrNull()
+                        val ram = obj.optString("ram", "").trim().ifBlank { firstVar?.ram.orEmpty() }
+                        val sto = obj.optString("storage", "").trim().ifBlank { firstVar?.storage.orEmpty() }
+                        val col = obj.optString("color", "").trim().ifBlank { firstVar?.color.orEmpty() }
+                        val variantLabel = obj.optString("variant", "").trim()
+                            .ifBlank { listOf(ram, sto, col).filter { it.isNotBlank() }.joinToString(" / ") }
                         val src = obj.optString("source", "Live IMEI API").ifBlank { "Live IMEI API" }
                         if (b.isNotBlank() || m.isNotBlank()) {
                             val missing = buildMissingFields(b, m, ram, sto, col)
@@ -291,15 +317,22 @@ class ImeiLookupService @Inject constructor() {
                                 ram = ram,
                                 storage = sto,
                                 color = col,
+                                variant = variantLabel,
+                                variants = parsedVariants,
                                 missingFields = missing,
                                 message = buildFoundMessage(b, m, mc, yr, src, missing)
                             )
                         }
+                    } else if (obj.optString("status", "") == "api_error") {
+                        backendFailed = true
+                        backendWarning = "API connection failed. Switched to global TAC database."
                     }
                 } else {
                     backendFailed = true
                     backendWarning = if (code == 401 || code == 403) {
                         "API connection failed. Authentication error — using TAC fallback."
+                    } else if (code in 200..299) {
+                        "API connection failed. Invalid JSON response — using TAC fallback."
                     } else {
                         "API connection failed (HTTP $code) — using TAC fallback."
                     }
@@ -314,9 +347,12 @@ class ImeiLookupService @Inject constructor() {
         }
 
         // 2) Firestore `tac_catalog` exact 8-digit match
-        val remoteHit = remoteTacSpecs.firstOrNull { it.tac.filter(Char::isDigit) == tac }
-        if (remoteHit != null) {
+        val remoteMatches = remoteTacSpecs.filter { it.tac.filter(Char::isDigit) == tac }
+        if (remoteMatches.isNotEmpty()) {
+            val remoteHit = remoteMatches.first()
+            val variants = remoteMatches.map { DeviceVariant(it.ram, it.storage, it.color) }
             val missing = buildMissingFields(remoteHit.brand, remoteHit.model, remoteHit.ram, remoteHit.storage, remoteHit.color)
+            val variantLabel = listOf(remoteHit.ram, remoteHit.storage, remoteHit.color).filter { it.isNotBlank() }.joinToString(" / ")
             return@withContext ImeiLookupResult(
                 state = ImeiLookupState.VERIFIED,
                 imei = digits,
@@ -328,6 +364,8 @@ class ImeiLookupService @Inject constructor() {
                 ram = remoteHit.ram,
                 storage = remoteHit.storage,
                 color = remoteHit.color,
+                variant = variantLabel,
+                variants = variants,
                 missingFields = missing,
                 baseBuybackPrice = remoteHit.baseBuybackPrice,
                 typicalRetailPrice = remoteHit.typicalRetailPrice,
@@ -363,30 +401,7 @@ class ImeiLookupService @Inject constructor() {
             }
         }
 
-        // 4) Exact 8-digit built-in TacCatalog (zero guessing!)
-        val builtInHit = TacCatalog.lookupByImei(digits, emptyList())
-        if (builtInHit != null) {
-            val missing = buildMissingFields(builtInHit.brand, builtInHit.model, builtInHit.ram, builtInHit.storage, builtInHit.color)
-            return@withContext ImeiLookupResult(
-                state = ImeiLookupState.VERIFIED,
-                imei = digits,
-                tac = tac,
-                luhnValid = true,
-                source = "Built-in TAC",
-                brand = builtInHit.brand,
-                model = builtInHit.model,
-                ram = builtInHit.ram,
-                storage = builtInHit.storage,
-                color = builtInHit.color,
-                missingFields = missing,
-                baseBuybackPrice = builtInHit.baseBuybackPrice,
-                typicalRetailPrice = builtInHit.typicalRetailPrice,
-                warning = backendWarning,
-                message = buildFoundMessage(builtInHit.brand, builtInHit.model, "", "", "Built-in TAC", missing)
-            )
-        }
-
-        // 5) Not found / API error — never fabricate specs
+        // 4) Not found / API error — ZERO hardcoded/dummy specs or prefix guesses
         ImeiLookupResult(
             state = if (backendFailed) ImeiLookupState.ERROR else ImeiLookupState.NOT_FOUND,
             imei = digits,

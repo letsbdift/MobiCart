@@ -66,17 +66,25 @@ fun BuyPhoneScreen(
     var lookupJob by remember { mutableStateOf<Job?>(null) }
     var imeiLookup by remember { mutableStateOf(ImeiLookupResult(ImeiLookupState.IDLE, "")) }
     var lastLookedUpImei by remember { mutableStateOf("") }
+    var selectedVariantKey by remember { mutableStateOf("") }
     var filledBrand by remember { mutableStateOf(false) }
     var filledModel by remember { mutableStateOf(false) }
     var filledRam by remember { mutableStateOf(false) }
     var filledStorage by remember { mutableStateOf(false) }
     var filledColor by remember { mutableStateOf(false) }
+    var editedBrand by remember { mutableStateOf(false) }
+    var editedModel by remember { mutableStateOf(false) }
+    var editedRam by remember { mutableStateOf(false) }
+    var editedStorage by remember { mutableStateOf(false) }
+    var editedColor by remember { mutableStateOf(false) }
+    var autoFilledBuyPrice by remember { mutableStateOf(false) }
+    var autoFilledTargetSell by remember { mutableStateOf(false) }
 
     var brand by remember { mutableStateOf(buybackDraft?.brand ?: TacCatalog.brands.first()) }
     var model by remember { mutableStateOf(buybackDraft?.model ?: "") }
     var ram by remember { mutableStateOf(buybackDraft?.ram ?: "8 GB") }
     var storage by remember { mutableStateOf(buybackDraft?.storage ?: "128 GB") }
-    var color by remember { mutableStateOf(buybackDraft?.color ?: "Black") }
+    var color by remember { mutableStateOf(buybackDraft?.color.orEmpty()) }
     var grade by remember { mutableStateOf(buybackQuote?.conditionGrade ?: DeviceGrade.A) }
 
     var customerName by remember { mutableStateOf("") }
@@ -140,6 +148,15 @@ fun BuyPhoneScreen(
 
     fun applyImeiLookup(scanned: String) {
         val clean = scanned.filter(Char::isDigit).take(15)
+        // Prevent duplicate API requests when input value is unchanged (e.g. non-digit key or extra digit > 15)
+        if (clean == imei && lastLookedUpImei == clean && clean.length == 15 &&
+            (imeiLookup.state == ImeiLookupState.LOADING ||
+                imeiLookup.state == ImeiLookupState.VERIFIED ||
+                imeiLookup.state == ImeiLookupState.NOT_FOUND ||
+                imeiLookup.state == ImeiLookupState.ERROR)
+        ) {
+            return
+        }
         imei = clean
         lookupJob?.cancel()
 
@@ -149,10 +166,17 @@ fun BuyPhoneScreen(
         if (clean.isEmpty()) {
             imeiLookup = ImeiLookupResult(ImeiLookupState.IDLE, "")
             tacAutoFillMsg = null
+            selectedVariantKey = ""
             filledBrand = false; filledModel = false; filledRam = false; filledStorage = false; filledColor = false
             if (lastLookedUpImei.isNotBlank()) {
+                brand = TacCatalog.brands.first()
                 model = ""
+                ram = "8 GB"
+                storage = "128 GB"
                 color = ""
+                if (autoFilledBuyPrice) { buyPriceText = ""; autoFilledBuyPrice = false }
+                if (autoFilledTargetSell) { targetSellText = ""; autoFilledTargetSell = false }
+                editedBrand = false; editedModel = false; editedRam = false; editedStorage = false; editedColor = false
                 lastLookedUpImei = ""
             }
             return
@@ -165,7 +189,19 @@ fun BuyPhoneScreen(
                 message = "Checking IMEI... (${clean.length}/15 digits)"
             )
             tacAutoFillMsg = null
+            selectedVariantKey = ""
             filledBrand = false; filledModel = false; filledRam = false; filledStorage = false; filledColor = false
+            if (lastLookedUpImei.isNotBlank() && !lastLookedUpImei.startsWith(clean)) {
+                brand = TacCatalog.brands.first()
+                model = ""
+                ram = "8 GB"
+                storage = "128 GB"
+                color = ""
+                if (autoFilledBuyPrice) { buyPriceText = ""; autoFilledBuyPrice = false }
+                if (autoFilledTargetSell) { targetSellText = ""; autoFilledTargetSell = false }
+                editedBrand = false; editedModel = false; editedRam = false; editedStorage = false; editedColor = false
+                lastLookedUpImei = ""
+            }
             return
         }
         if (!TacCatalog.isValidLuhnImei(clean)) {
@@ -177,18 +213,24 @@ fun BuyPhoneScreen(
                 message = "INVALID IMEI — Luhn checksum failed. Please check or re-scan."
             )
             tacAutoFillMsg = null
+            selectedVariantKey = ""
             filledBrand = false; filledModel = false; filledRam = false; filledStorage = false; filledColor = false
             return
         }
 
-        // Prevent previous device info from carrying over to a NEW 15-digit IMEI
-        if (lastLookedUpImei.isNotBlank() && lastLookedUpImei != clean) {
+        // Prevent previous device info from carrying over to a DIFFERENT 15-digit IMEI
+        val isNewImei = lastLookedUpImei.isNotBlank() && lastLookedUpImei != clean
+        if (isNewImei) {
             brand = TacCatalog.brands.first()
             model = ""
             ram = "8 GB"
             storage = "128 GB"
             color = ""
+            if (autoFilledBuyPrice) { buyPriceText = ""; autoFilledBuyPrice = false }
+            if (autoFilledTargetSell) { targetSellText = ""; autoFilledTargetSell = false }
+            selectedVariantKey = ""
             filledBrand = false; filledModel = false; filledRam = false; filledStorage = false; filledColor = false
+            editedBrand = false; editedModel = false; editedRam = false; editedStorage = false; editedColor = false
         }
         lastLookedUpImei = clean
         imeiLookup = ImeiLookupResult(
@@ -206,27 +248,47 @@ fun BuyPhoneScreen(
             if (imei != res.imei) return@launch
             imeiLookup = res
             if (res.state == ImeiLookupState.VERIFIED) {
-                filledBrand = res.brand.isNotBlank()
-                filledModel = res.model.isNotBlank()
-                filledRam = res.ram.isNotBlank()
-                filledStorage = res.storage.isNotBlank()
-                filledColor = res.color.isNotBlank()
-                if (res.brand.isNotBlank()) brand = res.brand
-                if (res.model.isNotBlank()) model = res.model
-                if (res.ram.isNotBlank()) ram = res.ram
-                if (res.storage.isNotBlank()) storage = res.storage
-                if (res.color.isNotBlank()) color = res.color
+                val skipBrand = !isNewImei && editedBrand
+                val skipModel = !isNewImei && editedModel
+                val skipRam = !isNewImei && editedRam
+                val skipStorage = !isNewImei && editedStorage
+                val skipColor = !isNewImei && editedColor
+                filledBrand = res.brand.isNotBlank() && !skipBrand
+                filledModel = res.model.isNotBlank() && !skipModel
+                filledRam = res.ram.isNotBlank() && !skipRam
+                filledStorage = res.storage.isNotBlank() && !skipStorage
+                filledColor = res.color.isNotBlank() && !skipColor
+                if (filledBrand) brand = res.brand
+                if (filledModel) model = res.model
+                if (filledRam) ram = res.ram
+                if (filledStorage) storage = res.storage
+                if (filledColor) color = res.color
+                if (res.variants.isNotEmpty() && !skipRam && !skipStorage && !skipColor) {
+                    val v0 = res.variants.first()
+                    selectedVariantKey = "${v0.ram}|${v0.storage}|${v0.color}"
+                } else {
+                    selectedVariantKey = ""
+                }
                 if (buyPriceText.isBlank() && res.baseBuybackPrice > 0) {
                     buyPriceText = res.baseBuybackPrice.toLong().toString()
+                    autoFilledBuyPrice = true
                 }
                 if (targetSellText.isBlank() && res.typicalRetailPrice > 0) {
                     targetSellText = res.typicalRetailPrice.toLong().toString()
+                    autoFilledTargetSell = true
                 }
                 tacAutoFillMsg = res.message
             } else {
                 filledBrand = false; filledModel = false; filledRam = false; filledStorage = false; filledColor = false
+                selectedVariantKey = ""
                 tacAutoFillMsg = res.message
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (imei.filter(Char::isDigit).length == 15 && lastLookedUpImei.isBlank()) {
+            applyImeiLookup(imei)
         }
     }
 
@@ -480,35 +542,68 @@ fun BuyPhoneScreen(
                             } else if (imeiLookup.state == ImeiLookupState.INVALID || imeiLookup.state == ImeiLookupState.ERROR || imeiLookup.state == ImeiLookupState.NOT_FOUND) {
                                 Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(15.dp), tint = fg)
                             }
-                            Text(imeiLookup.message, style = MaterialTheme.typography.labelSmall, color = fg, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (imeiLookup.variant.isNotBlank() && imeiLookup.state == ImeiLookupState.VERIFIED) {
+                                    "${imeiLookup.message} • Variant: ${imeiLookup.variant}"
+                                } else imeiLookup.message,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fg,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
                 if (imeiLookup.warning.isNotBlank() && imeiLookup.state == ImeiLookupState.VERIFIED) {
                     Text(imeiLookup.warning, style = MaterialTheme.typography.labelSmall, color = MobiColors.AmberWarning)
                 }
+                if (imeiLookup.variants.size > 1) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        item {
+                            Text("Variants:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MobiColors.TextMuted)
+                        }
+                        items(imeiLookup.variants) { v ->
+                            val key = "${v.ram}|${v.storage}|${v.color}"
+                            FilterChip(
+                                selected = selectedVariantKey == key,
+                                onClick = {
+                                    selectedVariantKey = key
+                                    if (v.ram.isNotBlank()) { ram = v.ram; editedRam = false; filledRam = true }
+                                    if (v.storage.isNotBlank()) { storage = v.storage; editedStorage = false; filledStorage = true }
+                                    if (v.color.isNotBlank()) { color = v.color; editedColor = false; filledColor = true }
+                                },
+                                label = { Text(v.displayLabel(), style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
 
                 val brandOptions = remember(brand) { if (brand.isNotBlank() && brand !in TacCatalog.brands) listOf(brand) + TacCatalog.brands else TacCatalog.brands }
                 val ramOptions = remember(ram) { if (ram.isNotBlank() && ram !in TacCatalog.ramOptions) listOf(ram) + TacCatalog.ramOptions else TacCatalog.ramOptions }
                 val storageOptions = remember(storage) { if (storage.isNotBlank() && storage !in TacCatalog.storageOptions) listOf(storage) + TacCatalog.storageOptions else TacCatalog.storageOptions }
-                val colorOptions = remember(color) { if (color.isNotBlank() && color !in TacCatalog.colorOptions) listOf(color) + TacCatalog.colorOptions else TacCatalog.colorOptions }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DropdownField(if (filledBrand) "Brand ✓" else "Brand", brand, brandOptions, { brand = it; filledBrand = false }, Modifier.weight(1f))
+                    DropdownField(if (filledBrand) "Brand ✓" else "Brand", brand, brandOptions, { brand = it; filledBrand = false; editedBrand = true }, Modifier.weight(1f))
                     OutlinedTextField(
                         value = model,
-                        onValueChange = { model = it; filledModel = false },
+                        onValueChange = { model = it; filledModel = false; editedModel = true },
                         label = { Text(if (filledModel) "Model * ✓" else "Model *") },
                         singleLine = true,
                         modifier = Modifier.weight(1.2f)
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DropdownField(if (filledRam) "RAM ✓" else "RAM", ram, ramOptions, { ram = it; filledRam = false }, Modifier.weight(1f))
-                    DropdownField(if (filledStorage) "Storage ✓" else "Storage", storage, storageOptions, { storage = it; filledStorage = false }, Modifier.weight(1f))
+                    DropdownField(if (filledRam) "RAM ✓" else "RAM", ram, ramOptions, { ram = it; filledRam = false; editedRam = true }, Modifier.weight(1f))
+                    DropdownField(if (filledStorage) "Storage ✓" else "Storage", storage, storageOptions, { storage = it; filledStorage = false; editedStorage = true }, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DropdownField(if (filledColor) "Color ✓" else "Color", color, colorOptions, { color = it; filledColor = false }, Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = color,
+                        onValueChange = { color = it; filledColor = false; editedColor = true },
+                        label = { Text(if (filledColor) "Colour ✓" else "Colour") },
+                        placeholder = { Text("Enter colour") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                     DropdownField("Grade", grade, DeviceGrade.ALL, { grade = it }, Modifier.weight(1f))
                 }
             }
@@ -692,7 +787,7 @@ fun BuyPhoneScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = buyPriceText,
-                        onValueChange = { buyPriceText = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = { buyPriceText = it.filter { c -> c.isDigit() || c == '.' }; autoFilledBuyPrice = false },
                         label = { Text("Buy Price (₹) *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -700,7 +795,7 @@ fun BuyPhoneScreen(
                     )
                     OutlinedTextField(
                         value = targetSellText,
-                        onValueChange = { targetSellText = it.filter { c -> c.isDigit() || c == '.' } },
+                        onValueChange = { targetSellText = it.filter { c -> c.isDigit() || c == '.' }; autoFilledTargetSell = false },
                         label = { Text("Target Sell (₹)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
