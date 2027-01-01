@@ -517,7 +517,15 @@ fun SecuritySettingsScreen(vm: MobiCartViewModel) {
                         }
                     }
                     items(users, key = { it.id }) { u ->
-                        val hasActive = u.activeSessionId.isNotBlank()
+                        val hasWeb = u.activeWebSessionId.isNotBlank()
+                        val hasAndroid = u.activeAndroidSessionId.isNotBlank()
+                        val hasActive = hasWeb || hasAndroid || u.activeSessionId.isNotBlank()
+                        val statusLabel = buildList {
+                            if (hasWeb) add("Web: ${u.activeWebSessionDevice.ifBlank { "Active" }}")
+                            if (hasAndroid) add("Android: ${u.activeAndroidSessionDevice.ifBlank { "Active" }}")
+                        }.joinToString(" • ").ifBlank {
+                            if (hasActive) "Online: ${u.activeSessionDevice.ifBlank { "Active" }}" else "Offline"
+                        }
                         val brName = if (u.branchId == "ALL") "All Branches" else branches.firstOrNull { it.id == u.branchId }?.name ?: u.branchId
                         Surface(shape = RoundedCornerShape(14.dp), color = Color.White, border = BorderStroke(1.dp, MobiColors.SlateBorder), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -525,7 +533,7 @@ fun SecuritySettingsScreen(vm: MobiCartViewModel) {
                                     Column(Modifier.weight(1f)) {
                                         Text(u.name, fontWeight = FontWeight.Bold)
                                         Text("${u.role} • $brName", style = MaterialTheme.typography.labelSmall, color = MobiColors.TextMuted)
-                                        Text(if (hasActive) "Online: ${u.activeSessionDevice.ifBlank { "Active" }}" else "Offline", style = MaterialTheme.typography.labelSmall, color = if (hasActive) MobiColors.EmeraldSuccess else MobiColors.TextMuted)
+                                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = if (hasActive) MobiColors.EmeraldSuccess else MobiColors.TextMuted)
                                     }
                                     SessionStatusPill(if (u.accountBlocked) SessionStatus.BLOCKED else if (hasActive) SessionStatus.ACTIVE else "Offline")
                                 }

@@ -523,7 +523,18 @@ data class StaffUser(
     var blockedReason: String = "",
     var blockedAt: Long = 0L,
     var blockedBy: String = "",
-    var lastLoginAt: Long = 0L
+    var lastLoginAt: Long = 0L,
+    // Dual-device slot fields (Super Admin & Branch Manager: 1 Web + 1 Android)
+    var activeWebSessionId: String = "",
+    var activeWebSessionDevice: String = "",
+    var activeWebSessionLocation: String = "",
+    var activeWebSessionLoginAt: Long = 0L,
+    var activeWebSessionLastActivityAt: Long = 0L,
+    var activeAndroidSessionId: String = "",
+    var activeAndroidSessionDevice: String = "",
+    var activeAndroidSessionLocation: String = "",
+    var activeAndroidSessionLoginAt: Long = 0L,
+    var activeAndroidSessionLastActivityAt: Long = 0L
 ) {
     fun isApproved(): Boolean =
         status.equals(UserApprovalStatus.APPROVED, ignoreCase = true) && !accountBlocked
@@ -543,6 +554,7 @@ data class UserSessionRecord(
     var branchId: String = "",
     var branchName: String = "",
     var deviceType: String = "Mobile",
+    var platform: String = "android",
     var browserName: String = "Android App",
     var osName: String = "Android",
     var deviceLabel: String = "Android / MobiCart App",
@@ -601,7 +613,8 @@ data class PendingSessionConflict(
     val existingSessionId: String,
     val deviceLabel: String,
     val lastActivityAt: Long,
-    val approxLocation: String = ""
+    val approxLocation: String = "",
+    val dualDeviceAllowed: Boolean = false
 )
 
 object ReminderCategory {

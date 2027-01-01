@@ -122,6 +122,18 @@ class SessionSecurityManager @Inject constructor(
         return PasswordValidationResult(errors.isEmpty(), errors, score, label)
     }
 
+    fun allowsDualDevice(role: String?): Boolean {
+        return UserRole.isAdminOrOwner(role)
+    }
+
+    fun activeAndroidSessionId(user: StaffUser): String {
+        if (user.activeAndroidSessionId.isNotBlank()) return user.activeAndroidSessionId
+        if (user.activeSessionId.isNotBlank() && user.activeSessionBrowser.contains("android", ignoreCase = true)) {
+            return user.activeSessionId
+        }
+        return ""
+    }
+
     fun roleTimeoutMinutes(role: String?, policy: SecurityPolicyConfig): Int {
         return when (UserRole.normalizeCanonical(role)) {
             UserRole.SUPER_ADMIN -> policy.roleTimeoutsMinutes.superAdmin.coerceAtLeast(0)
@@ -149,7 +161,14 @@ class SessionSecurityManager @Inject constructor(
 
         firestore.runTransaction { tx ->
             val snap = tx.get(userRef)
-            val prevSid = snap.getString("activeSessionId").orEmpty()
+            val snapRole = snap.getString("role") ?: user.role
+            val dual = allowsDualDevice(snapRole)
+            val legacySid = snap.getString("activeSessionId").orEmpty()
+            val legacyBrowser = snap.getString("activeSessionBrowser").orEmpty()
+            val prevAndroidSid = snap.getString("activeAndroidSessionId").orEmpty().ifBlank {
+                if (legacySid.isNotBlank() && legacyBrowser.contains("android", ignoreCase = true)) legacySid else ""
+            }
+            val prevSid = if (dual) prevAndroidSid else legacySid
             val prevEpoch = (snap.getLong("sessionEpoch") ?: 0L).toInt()
             val blocked = snap.getBoolean("accountBlocked") ?: false
             if (blocked) throw IllegalStateException("Your account has been blocked by the Super Admin.")
@@ -165,7 +184,7 @@ class SessionSecurityManager @Inject constructor(
                         mapOf(
                             "status" to SessionStatus.REPLACED,
                             "logoutAt" to now,
-                            "logoutReason" to "Replaced by login from $label"
+                            "logoutReason" to "Replaced by Android login from $label"
                         )
                     )
                 }
@@ -180,6 +199,7 @@ class SessionSecurityManager @Inject constructor(
                 branchId = user.branchId,
                 branchName = branchName,
                 deviceType = "Mobile",
+                platform = "android",
                 browserName = "Android App",
                 osName = "Android ${Build.VERSION.RELEASE.orEmpty()}",
                 deviceLabel = label,
@@ -200,6 +220,11 @@ class SessionSecurityManager @Inject constructor(
                     "activeSessionLocation" to loc,
                     "activeSessionLoginAt" to now,
                     "activeSessionLastActivityAt" to now,
+                    "activeAndroidSessionId" to newSessionId,
+                    "activeAndroidSessionDevice" to label,
+                    "activeAndroidSessionLocation" to loc,
+                    "activeAndroidSessionLoginAt" to now,
+                    "activeAndroidSessionLastActivityAt" to now,
                     "sessionEpoch" to nextEpoch,
                     "sessionExpiresAt" to expiresAt,
                     "lastLoginAt" to now
@@ -282,21 +307,34 @@ class SessionSecurityManager @Inject constructor(
                         )
                     }
                 }
+                val activeAndroid = snap.getString("activeAndroidSessionId").orEmpty()
+                val activeWeb = snap.getString("activeWebSessionId").orEmpty()
+                val patch = mutableMapOf<String, Any>()
+                if (sessionId.isNullOrBlank() || activeAndroid == sessionId || (activeAndroid.isBlank() && activeSid == sessionId)) {
+                    patch["activeAndroidSessionId"] = ""
+                    patch["activeAndroidSessionDevice"] = ""
+                    patch["activeAndroidSessionLocation"] = ""
+                    patch["activeAndroidSessionLastActivityAt"] = now
+                }
+                if (sessionId.isNullOrBlank() || activeWeb == sessionId) {
+                    patch["activeWebSessionId"] = ""
+                    patch["activeWebSessionDevice"] = ""
+                    patch["activeWebSessionLocation"] = ""
+                    patch["activeWebSessionLastActivityAt"] = now
+                }
                 if (sessionId.isNullOrBlank() || activeSid == sessionId) {
+                    patch["activeSessionId"] = ""
+                    patch["activeSessionDevice"] = ""
+                    patch["activeSessionBrowser"] = ""
+                    patch["activeSessionLocation"] = ""
+                    patch["activeSessionLastActivityAt"] = now
+                    patch["sessionExpiresAt"] = 0L
+                }
+                if (patch.isNotEmpty()) {
                     val epoch = (snap.getLong("sessionEpoch") ?: 0L).toInt() + 1
-                    tx.update(
-                        userRef,
-                        mapOf(
-                            "activeSessionId" to "",
-                            "activeSessionDevice" to "",
-                            "activeSessionBrowser" to "",
-                            "activeSessionLocation" to "",
-                            "activeSessionLastActivityAt" to now,
-                            "sessionExpiresAt" to 0L,
-                            "sessionEpoch" to epoch,
-                            "lastLogoutReason" to reason
-                        )
-                    )
+                    patch["sessionEpoch"] = epoch
+                    patch["lastLogoutReason"] = reason
+                    tx.update(userRef, patch)
                 }
             }.await()
         }
@@ -334,6 +372,14 @@ class SessionSecurityManager @Inject constructor(
                 "activeSessionBrowser" to "",
                 "activeSessionLocation" to "",
                 "activeSessionLastActivityAt" to now,
+                "activeWebSessionId" to "",
+                "activeWebSessionDevice" to "",
+                "activeWebSessionLocation" to "",
+                "activeWebSessionLastActivityAt" to now,
+                "activeAndroidSessionId" to "",
+                "activeAndroidSessionDevice" to "",
+                "activeAndroidSessionLocation" to "",
+                "activeAndroidSessionLastActivityAt" to now,
                 "sessionExpiresAt" to 0L,
                 "sessionEpoch" to (targetUser.sessionEpoch + 1),
                 "lastLogoutReason" to reason

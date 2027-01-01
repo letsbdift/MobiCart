@@ -394,7 +394,8 @@ class MobiCartViewModel @Inject constructor(
                     return@addSnapshotListener
                 }
                 val localSid = securityManager.getLocalSessionId(live.id)
-                val remoteSid = live.activeSessionId
+                val dual = securityManager.allowsDualDevice(live.role)
+                val remoteSid = if (dual) securityManager.activeAndroidSessionId(live) else live.activeSessionId
                 if (sessionAdmitted && localSid.isNotBlank() && remoteSid != localSid) {
                     securityManager.clearLocalSessionId(live.id)
                     sessionAdmitted = false
@@ -425,9 +426,10 @@ class MobiCartViewModel @Inject constructor(
                                 uid = live.id,
                                 user = live,
                                 existingSessionId = remoteSid,
-                                deviceLabel = live.activeSessionDevice.ifBlank { "Another Device" },
-                                lastActivityAt = live.activeSessionLastActivityAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                                approxLocation = live.activeSessionLocation
+                                deviceLabel = (if (dual) live.activeAndroidSessionDevice else live.activeSessionDevice).ifBlank { live.activeSessionDevice.ifBlank { "Another Device" } },
+                                lastActivityAt = (if (dual) live.activeAndroidSessionLastActivityAt else live.activeSessionLastActivityAt).takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                approxLocation = (if (dual) live.activeAndroidSessionLocation else live.activeSessionLocation),
+                                dualDeviceAllowed = dual
                             )
                             _isSessionVerified.value = false
                         }
@@ -920,16 +922,18 @@ class MobiCartViewModel @Inject constructor(
                             return@onSuccess
                         }
                         val localSid = securityManager.getLocalSessionId(profile.id)
-                        val remoteSid = profile.activeSessionId
+                        val dual = securityManager.allowsDualDevice(profile.role)
+                        val remoteSid = if (dual) securityManager.activeAndroidSessionId(profile) else profile.activeSessionId
                         val expired = profile.sessionExpiresAt > 0L && System.currentTimeMillis() >= profile.sessionExpiresAt
                         if (_securityPolicy.value.singleDeviceEnabled && remoteSid.isNotBlank() && remoteSid != localSid && !expired) {
                             _pendingSessionConflict.value = PendingSessionConflict(
                                 uid = profile.id,
                                 user = profile,
                                 existingSessionId = remoteSid,
-                                deviceLabel = profile.activeSessionDevice.ifBlank { "Another Device" },
-                                lastActivityAt = profile.activeSessionLastActivityAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                                approxLocation = profile.activeSessionLocation
+                                deviceLabel = (if (dual) profile.activeAndroidSessionDevice else profile.activeSessionDevice).ifBlank { profile.activeSessionDevice.ifBlank { "Another Device" } },
+                                lastActivityAt = (if (dual) profile.activeAndroidSessionLastActivityAt else profile.activeSessionLastActivityAt).takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                approxLocation = (if (dual) profile.activeAndroidSessionLocation else profile.activeSessionLocation),
+                                dualDeviceAllowed = dual
                             )
                             _isSessionVerified.value = false
                             onError("")

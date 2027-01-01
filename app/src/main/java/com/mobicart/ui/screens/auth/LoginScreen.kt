@@ -99,7 +99,10 @@ fun LoginScreen(
                     }
 
                     Text(
-                        "Your account is currently active on another device. Only one active session is allowed per user at a time.",
+                        if (pendingConflict.dualDeviceAllowed)
+                            "Your account already has an active Android App session. Super Admin & Branch Manager accounts allow 1 Laptop/Web + 1 Android App session simultaneously."
+                        else
+                            "Your account is currently active on another device. Only one active session is allowed per user at a time.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF3B3B3B)
                     )
