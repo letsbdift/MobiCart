@@ -160,16 +160,30 @@ open class GenericRepository @Inject constructor(
         }
     }
 
+    private fun <T : Any> ensureDocId(instance: T, docId: String): T {
+        return try {
+            val getter = instance.javaClass.methods.firstOrNull { it.name == "getId" && it.parameterCount == 0 }
+            val current = getter?.invoke(instance) as? String
+            if (current.isNullOrBlank()) {
+                val setter = instance.javaClass.methods.firstOrNull { it.name == "setId" && it.parameterCount == 1 && it.parameterTypes[0] == String::class.java }
+                setter?.invoke(instance, docId)
+            }
+            instance
+        } catch (_: Exception) {
+            instance
+        }
+    }
+
     fun <T : Any> deserializeDocument(doc: DocumentSnapshot, clazz: Class<T>): T? {
         if (!doc.exists()) return null
         try {
             val direct = doc.toObject(clazz)
-            if (direct != null) return direct
+            if (direct != null) return ensureDocId(direct, doc.id)
         } catch (e: Exception) {
             Log.w(GENERIC_REPO_TAG, "toObject(${clazz.simpleName}) fallback for '${doc.id}': ${e.message}")
         }
         return try {
-            deserializeFromMap(doc.id, doc.data ?: emptyMap(), clazz)
+            ensureDocId(deserializeFromMap(doc.id, doc.data ?: emptyMap(), clazz), doc.id)
         } catch (e: Exception) {
             AppLogger.e(GENERIC_REPO_TAG, "Deserialization failed for doc ${doc.id}", e)
             null

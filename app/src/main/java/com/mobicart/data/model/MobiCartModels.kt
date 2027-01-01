@@ -1,6 +1,5 @@
 package com.mobicart.data.model
 
-import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 
 object Collections {
@@ -138,7 +137,7 @@ object ShapathLanguage {
 
 @IgnoreExtraProperties
 data class Branch(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var name: String = "",
     var code: String = "",
     var address: String = "",
@@ -195,7 +194,7 @@ data class DiagnosticReport(
 
 @IgnoreExtraProperties
 data class PhoneDevice(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var imei: String = "",
     var imei2: String = "",
@@ -308,7 +307,7 @@ data class PhoneDevice(
 
 @IgnoreExtraProperties
 data class Transaction(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var type: String = TransactionType.PHONE_SALE,
     var invoiceNumber: String = "",
@@ -341,7 +340,7 @@ data class Transaction(
 
 @IgnoreExtraProperties
 data class Dealer(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var shopName: String = "",
     var contactPerson: String = "",
@@ -361,7 +360,7 @@ data class Dealer(
 
 @IgnoreExtraProperties
 data class LedgerEntry(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var partyType: String = "Dealer", // "Dealer" or "Customer"
     var partyId: String = "",
@@ -384,7 +383,7 @@ data class LedgerEntry(
 
 @IgnoreExtraProperties
 data class SimSale(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var operatorName: String = "Jio",
     var mobileNumber: String = "",
@@ -401,7 +400,7 @@ data class SimSale(
 
 @IgnoreExtraProperties
 data class PendingItem(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var deviceId: String = "",
     var imei: String = "",
@@ -417,7 +416,7 @@ data class PendingItem(
 
 @IgnoreExtraProperties
 data class StockTransfer(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var deviceId: String = "",
     var imei: String = "",
     var deviceTitle: String = "",
@@ -432,7 +431,7 @@ data class StockTransfer(
 
 @IgnoreExtraProperties
 data class StockAuditRecord(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var branchName: String = "",
     var totalExpected: Int = 0,
@@ -445,7 +444,7 @@ data class StockAuditRecord(
 
 @IgnoreExtraProperties
 data class TacSpec(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var tac: String = "",
     var brand: String = "",
     var model: String = "",
@@ -458,7 +457,7 @@ data class TacSpec(
 
 @IgnoreExtraProperties
 data class ShopConfig(
-    @DocumentId var id: String = "default",
+    var id: String = "default",
     var shopName: String = "M K COMMUNICATION",
     var ownerName: String = "Store Owner",
     var gstin: String = "29AABCM1234F1Z5",
@@ -495,7 +494,7 @@ object SessionStatus {
 
 @IgnoreExtraProperties
 data class StaffUser(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var name: String = "",
     var email: String = "",
     var phone: String = "",
@@ -536,7 +535,7 @@ data class StaffUser(
 
 @IgnoreExtraProperties
 data class UserSessionRecord(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var userId: String = "",
     var userName: String = "",
     var userEmail: String = "",
@@ -566,7 +565,7 @@ data class RoleTimeoutConfig(
 
 @IgnoreExtraProperties
 data class SecurityPolicyConfig(
-    @DocumentId var id: String = "policy",
+    var id: String = "policy",
     var singleDeviceEnabled: Boolean = true,
     var otpEnabled: Boolean = false,
     var roleTimeoutsMinutes: RoleTimeoutConfig = RoleTimeoutConfig(),
@@ -580,7 +579,7 @@ data class SecurityPolicyConfig(
 
 @IgnoreExtraProperties
 data class SecurityAuditEvent(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var eventType: String = "",
     var userId: String = "",
     var userName: String = "",
@@ -621,7 +620,7 @@ data class BuySellReminderDraft(
 
 @IgnoreExtraProperties
 data class FollowUpReminder(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var module: String = "General", // Buy Phone, Sell Phone, Dealer Buy, Dues Management, Partial Due Payments, KYC Register, Notifications
     var category: String = ReminderCategory.FOLLOW_UP,
@@ -641,7 +640,7 @@ data class FollowUpReminder(
 
 @IgnoreExtraProperties
 data class AppNotification(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "ALL",
     var title: String = "",
     var message: String = "",
@@ -682,7 +681,7 @@ data class BuybackDeductionChecklist(
 
 @IgnoreExtraProperties
 data class CashifyMarketRate(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var skuId: String = "",
     var brand: String = "",
     var model: String = "",
@@ -702,7 +701,7 @@ data class CashifyMarketRate(
 
 @IgnoreExtraProperties
 data class BuybackQuote(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var branchId: String = "",
     var deviceId: String = "",
     var imei: String = "",

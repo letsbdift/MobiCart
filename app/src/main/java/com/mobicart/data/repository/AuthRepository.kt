@@ -146,9 +146,11 @@ class AuthRepository @Inject constructor(
             _currentStaffUser.value = profile
             _isSessionChecking.value = false
             Result.success(profile)
-        } catch (e: Exception) {
-            // Non-enumerating failure message matching Web security policy
+        } catch (e: com.google.firebase.auth.FirebaseAuthException) {
+            // Non-enumerating auth failure message matching Web security policy
             Result.failure(Exception("Invalid email or password."))
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Unable to complete sign-in. Please try again."))
         }
     }
 
@@ -432,19 +434,21 @@ class AuthRepository @Inject constructor(
     ): StaffUser {
         val byUid = firestore.collection(Collections.USERS).document(uid).get().await()
         if (byUid.exists()) {
-            byUid.toObject(StaffUser::class.java)?.let { return it.copy(id = uid) }
+            genericRepo.deserializeDocument(byUid, StaffUser::class.java)?.let { return it.copy(id = uid) }
         }
         if (email.isNotBlank()) {
             val byEmail = firestore.collection(Collections.USERS).document(email).get().await()
             if (byEmail.exists()) {
-                byEmail.toObject(StaffUser::class.java)?.let { return it.copy(id = uid) }
+                genericRepo.deserializeDocument(byEmail, StaffUser::class.java)?.let { return it.copy(id = uid) }
             }
             val queryEmail = firestore.collection(Collections.USERS)
                 .whereEqualTo("email", email.trim().lowercase())
                 .limit(1)
                 .get()
                 .await()
-            queryEmail.documents.firstOrNull()?.toObject(StaffUser::class.java)?.let { return it.copy(id = uid) }
+            queryEmail.documents.firstOrNull()?.let { doc ->
+                genericRepo.deserializeDocument(doc, StaffUser::class.java)?.let { return it.copy(id = uid) }
+            }
         }
         val existingUsers = firestore.collection(Collections.USERS).limit(1).get().await()
         if (existingUsers.isEmpty) {

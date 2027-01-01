@@ -1,6 +1,5 @@
 package com.mobicart.data.model
 
-import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 
 enum class PermissionAction(val label: String) {
@@ -124,7 +123,7 @@ data class CalendarPermissions(
 
 @IgnoreExtraProperties
 data class RoleDefinition(
-    @DocumentId var id: String = "",
+    var id: String = "",
     var name: String = "",
     var description: String = "",
     var isSystemRole: Boolean = false,

@@ -348,7 +348,7 @@ class MobiCartViewModel @Inject constructor(
         policyListener = firestore.collection(Collections.SECURITY_CONFIG)
             .document("policy")
             .addSnapshotListener { snap, _ ->
-                snap?.toObject(SecurityPolicyConfig::class.java)?.let { p ->
+                runCatching { snap?.toObject(SecurityPolicyConfig::class.java)?.copy(id = snap.id) }.getOrNull()?.let { p ->
                     _securityPolicy.value = p.copy(singleDeviceEnabled = true, otpEnabled = false)
                 }
             }
@@ -362,7 +362,7 @@ class MobiCartViewModel @Inject constructor(
         sessionsListListener = sessionsQuery.addSnapshotListener { snap, _ ->
             if (snap != null) {
                 _userSessions.value = snap.documents
-                    .mapNotNull { it.toObject(UserSessionRecord::class.java)?.copy(id = it.id) }
+                    .mapNotNull { runCatching { it.toObject(UserSessionRecord::class.java)?.copy(id = it.id) }.getOrNull() }
                     .sortedByDescending { it.loginAt }
             }
         }
@@ -372,7 +372,7 @@ class MobiCartViewModel @Inject constructor(
                 .addSnapshotListener { snap, _ ->
                     if (snap != null) {
                         _securityAuditLogs.value = snap.documents
-                            .mapNotNull { it.toObject(SecurityAuditEvent::class.java)?.copy(id = it.id) }
+                            .mapNotNull { runCatching { it.toObject(SecurityAuditEvent::class.java)?.copy(id = it.id) }.getOrNull() }
                             .sortedByDescending { it.timestamp }
                     }
                 }
@@ -382,7 +382,7 @@ class MobiCartViewModel @Inject constructor(
             .document(user.id)
             .addSnapshotListener { snap, _ ->
                 if (snap == null || !snap.exists() || loginInFlight) return@addSnapshotListener
-                val live = snap.toObject(StaffUser::class.java)?.copy(id = snap.id) ?: return@addSnapshotListener
+                val live = runCatching { snap.toObject(StaffUser::class.java)?.copy(id = snap.id) }.getOrNull() ?: return@addSnapshotListener
                 if (live.accountBlocked) {
                     securityManager.clearLocalSessionId(live.id)
                     sessionAdmitted = false
