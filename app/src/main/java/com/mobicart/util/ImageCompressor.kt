@@ -9,6 +9,8 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -29,25 +31,74 @@ object ImageCompressor {
             (height * scale).roundToInt().coerceAtLeast(1)
     }
 
+    private fun copyUriToTempFile(context: Context, uri: Uri): File? {
+        val dir = File(context.cacheDir, "img_tmp").apply { mkdirs() }
+        val tmp = File.createTempFile("pick_", ".bin", dir)
+        val copied = try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            } != null && tmp.length() > 0L
+        } catch (_: Throwable) {
+            false
+        }
+        if (copied) return tmp
+
+        // Fallback via FileDescriptor for providers where openInputStream returns null
+        val fdCopied = try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+            } != null && tmp.length() > 0L
+        } catch (_: Throwable) {
+            false
+        }
+        if (fdCopied) return tmp
+
+        // Fallback for direct file:// paths
+        if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+            val src = File(uri.path!!)
+            if (src.exists() && src.length() > 0L) {
+                return try {
+                    src.copyTo(tmp, overwrite = true)
+                    tmp
+                } catch (_: Throwable) {
+                    tmp.delete()
+                    null
+                }
+            }
+        }
+
+        tmp.delete()
+        return null
+    }
+
     suspend fun compressUriToJpegBytes(
         context: Context,
         uri: Uri,
         maxBytes: Int = TARGET_MAX_BYTES
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val tempFile = copyUriToTempFile(context, uri)
         try {
             val rawBitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 try {
-                    val source = ImageDecoder.createSource(context.contentResolver, uri)
+                    val source = if (tempFile != null) {
+                        ImageDecoder.createSource(tempFile)
+                    } else {
+                        ImageDecoder.createSource(context.contentResolver, uri)
+                    }
                     ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                         val (tw, th) = computeTargetDimensions(info.size.width, info.size.height)
                         decoder.setTargetSize(tw, th)
                     }
                 } catch (_: Throwable) {
-                    decodeViaBitmapFactory(context, uri)
+                    if (tempFile != null) decodeFileViaBitmapFactory(tempFile)
+                    else decodeViaBitmapFactory(context, uri)
                 }
             } else {
-                decodeViaBitmapFactory(context, uri)
+                if (tempFile != null) decodeFileViaBitmapFactory(tempFile)
+                else decodeViaBitmapFactory(context, uri)
             }
 
             val (tw, th) = computeTargetDimensions(rawBitmap.width, rawBitmap.height)
@@ -64,7 +115,22 @@ object ImageCompressor {
             Result.success(bytes)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            tempFile?.delete()
         }
+    }
+
+    private fun decodeFileViaBitmapFactory(file: File): Bitmap {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        val largest = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        var sampleSize = 1
+        while (largest / sampleSize > MAX_DIMENSION_PX * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            ?: throw IllegalStateException("Unable to decode selected image")
     }
 
     private fun decodeViaBitmapFactory(context: Context, uri: Uri): Bitmap {
