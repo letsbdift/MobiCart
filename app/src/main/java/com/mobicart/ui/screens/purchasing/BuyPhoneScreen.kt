@@ -32,6 +32,7 @@ import com.mobicart.data.repository.ImeiLookupResult
 import com.mobicart.data.repository.ImeiLookupState
 import kotlinx.coroutines.Job
 import com.mobicart.ui.components.DropdownField
+import com.mobicart.ui.components.EditableDropdownField
 import com.mobicart.ui.components.FullScreenPhotoDialog
 import com.mobicart.ui.components.ImeiScannerDialog
 import com.mobicart.ui.components.PdfPreviewDialog
@@ -593,8 +594,22 @@ fun BuyPhoneScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DropdownField(if (filledRam) "RAM ✓" else "RAM", ram, ramOptions, { ram = it; filledRam = false; editedRam = true }, Modifier.weight(1f))
-                    DropdownField(if (filledStorage) "Storage ✓" else "Storage", storage, storageOptions, { storage = it; filledStorage = false; editedStorage = true }, Modifier.weight(1f))
+                    EditableDropdownField(
+                        label = if (filledRam) "RAM ✓" else "RAM",
+                        value = ram,
+                        options = ramOptions,
+                        onValueChange = { ram = it; filledRam = false; editedRam = true },
+                        placeholder = "e.g. 8 GB",
+                        modifier = Modifier.weight(1f)
+                    )
+                    EditableDropdownField(
+                        label = if (filledStorage) "Storage ✓" else "Storage",
+                        value = storage,
+                        options = storageOptions,
+                        onValueChange = { storage = it; filledStorage = false; editedStorage = true },
+                        placeholder = "e.g. 128 GB",
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
