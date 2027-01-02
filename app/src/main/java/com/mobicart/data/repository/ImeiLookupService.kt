@@ -292,6 +292,42 @@ class ImeiLookupService @Inject constructor() {
         return null
     }
 
+    private val validRomGb = setOf(32, 64, 128, 256, 512)
+    private val validRomTb = setOf(1, 2)
+    private val ramGbValues = setOf(1, 2, 3, 4, 6, 8, 12, 16, 18, 24)
+
+    fun normalizeStorageCapacity(raw: String?): String {
+        val s = raw.orEmpty().trim()
+        if (s.isEmpty()) return ""
+        val hasRamLabel = Regex("\\b(ram|lpddr\\w*)\\b", RegexOption.IGNORE_CASE).containsMatchIn(s)
+        val hasRomLabel = Regex("\\b(rom|storage|ufs|emmc|nvme|internal)\\b", RegexOption.IGNORE_CASE).containsMatchIn(s)
+        if (hasRamLabel && !hasRomLabel) return ""
+        val found = linkedSetOf<String>()
+        val re = Regex("\\b(\\d{1,4})\\s?(TB|GB)\\b(?:\\s?(ROM|STORAGE|INTERNAL|UFS|EMMC|NVME|RAM|LPDDR\\w*))?", RegexOption.IGNORE_CASE)
+        for (m in re.findAll(s)) {
+            val value = m.groupValues[1].toIntOrNull() ?: continue
+            val unit = m.groupValues[2].uppercase()
+            val label = m.groupValues[3].uppercase()
+            if (label == "RAM" || label.startsWith("LPDDR")) continue
+            when {
+                unit == "TB" && value in validRomTb -> found.add("$value TB")
+                unit == "GB" && value == 1024 -> found.add("1 TB")
+                unit == "GB" && value == 2048 -> found.add("2 TB")
+                unit == "GB" && value in validRomGb -> found.add("$value GB")
+                unit == "GB" && value in ramGbValues -> continue // Never confuse RAM with storage
+            }
+        }
+        return if (found.size == 1) found.first() else ""
+    }
+
+    private fun normalizeRamCapacity(raw: String?): String {
+        val s = raw.orEmpty().trim()
+        if (s.isEmpty()) return ""
+        val m = Regex("\\b(\\d{1,2})\\s?GB\\b", RegexOption.IGNORE_CASE).find(s) ?: return ""
+        val value = m.groupValues[1].toIntOrNull() ?: return ""
+        return if (value in ramGbValues) "$value GB" else ""
+    }
+
     private fun buildMissingFields(brand: String, model: String, ram: String, storage: String, color: String): List<String> {
         val list = mutableListOf<String>()
         if (brand.isBlank()) list.add("Brand")
@@ -364,18 +400,28 @@ class ImeiLookupService @Inject constructor() {
                         if (variantsArr != null) {
                             for (idx in 0 until variantsArr.length()) {
                                 val v = variantsArr.optJSONObject(idx) ?: continue
-                                val vr = v.optString("ram", "").trim()
-                                val vs = v.optString("storage", "").trim()
+                                val rawVRam = v.optString("ram", "").trim()
+                                val vr = normalizeRamCapacity(rawVRam).ifBlank { rawVRam }
+                                val vs = normalizeStorageCapacity(
+                                    listOf("storage", "internalStorage", "internal_storage", "rom", "capacity")
+                                        .firstNotNullOfOrNull { key -> v.optString(key, "").trim().takeIf { it.isNotEmpty() } }
+                                )
                                 val vc = v.optString("color", v.optString("colour", "")).trim()
                                 if (vr.isNotBlank() || vs.isNotBlank() || vc.isNotBlank()) {
                                     parsedVariants.add(DeviceVariant(vr, vs, vc))
                                 }
                             }
                         }
-                        val firstVar = parsedVariants.firstOrNull()
-                        val ram = obj.optString("ram", "").trim().ifBlank { firstVar?.ram.orEmpty() }
-                        val sto = obj.optString("storage", "").trim().ifBlank { firstVar?.storage.orEmpty() }
-                        val col = obj.optString("color", "").trim().ifBlank { firstVar?.color.orEmpty() }
+                        // Map RAM and ROM independently — NEVER auto-select variants[0] when ambiguous!
+                        val ram = normalizeRamCapacity(obj.optString("ram", ""))
+                        val rawStorage = listOf(
+                            "internalStorage", "internal_storage", "storageCapacity", "storage_capacity",
+                            "storage", "rom", "capacity"
+                        ).firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotEmpty() } }
+                        val distinctVariantStorages = parsedVariants.map { it.storage }.filter { it.isNotBlank() }.distinct()
+                        val sto = normalizeStorageCapacity(rawStorage)
+                            .ifBlank { if (distinctVariantStorages.size == 1) distinctVariantStorages.first() else "" }
+                        val col = obj.optString("color", obj.optString("colour", "")).trim()
                         val variantLabel = obj.optString("variant", "").trim()
                             .ifBlank { listOf(ram, sto, col).filter { it.isNotBlank() }.joinToString(" / ") }
                         val src = obj.optString("source", "Live IMEI API").ifBlank { "Live IMEI API" }
@@ -427,9 +473,21 @@ class ImeiLookupService @Inject constructor() {
         val remoteMatches = remoteTacSpecs.filter { it.tac.filter(Char::isDigit) == tac }
         if (remoteMatches.isNotEmpty()) {
             val remoteHit = remoteMatches.first()
-            val variants = remoteMatches.map { DeviceVariant(it.ram, it.storage, it.color) }
-            val missing = buildMissingFields(remoteHit.brand, remoteHit.model, remoteHit.ram, remoteHit.storage, remoteHit.color)
-            val variantLabel = listOf(remoteHit.ram, remoteHit.storage, remoteHit.color).filter { it.isNotBlank() }.joinToString(" / ")
+            val variants = remoteMatches.map {
+                DeviceVariant(
+                    ram = normalizeRamCapacity(it.ram).ifBlank { it.ram },
+                    storage = normalizeStorageCapacity(it.storage),
+                    color = it.color
+                )
+            }
+            val distinctStorages = variants.map { it.storage }.filter { it.isNotBlank() }.distinct()
+            val distinctRams = variants.map { it.ram }.filter { it.isNotBlank() }.distinct()
+            val distinctColors = variants.map { it.color }.filter { it.isNotBlank() }.distinct()
+            val resolvedRam = if (distinctRams.size == 1) distinctRams.first() else ""
+            val resolvedStorage = if (distinctStorages.size == 1) distinctStorages.first() else ""
+            val resolvedColor = if (distinctColors.size == 1) distinctColors.first() else ""
+            val missing = buildMissingFields(remoteHit.brand, remoteHit.model, resolvedRam, resolvedStorage, resolvedColor)
+            val variantLabel = listOf(resolvedRam, resolvedStorage, resolvedColor).filter { it.isNotBlank() }.joinToString(" / ")
             return@withContext ImeiLookupResult(
                 state = ImeiLookupState.VERIFIED,
                 imei = digits,
@@ -438,14 +496,14 @@ class ImeiLookupService @Inject constructor() {
                 source = "Store TAC Catalog",
                 brand = remoteHit.brand,
                 model = remoteHit.model,
-                ram = remoteHit.ram,
-                storage = remoteHit.storage,
-                color = remoteHit.color,
+                ram = resolvedRam,
+                storage = resolvedStorage,
+                color = resolvedColor,
                 variant = variantLabel,
                 variants = variants,
                 missingFields = missing,
-                baseBuybackPrice = remoteHit.baseBuybackPrice,
-                typicalRetailPrice = remoteHit.typicalRetailPrice,
+                baseBuybackPrice = if (distinctStorages.size <= 1) remoteHit.baseBuybackPrice else 0.0,
+                typicalRetailPrice = if (distinctStorages.size <= 1) remoteHit.typicalRetailPrice else 0.0,
                 warning = backendWarning,
                 message = buildFoundMessage(remoteHit.brand, remoteHit.model, "", "", "Store TAC Catalog", missing)
             )

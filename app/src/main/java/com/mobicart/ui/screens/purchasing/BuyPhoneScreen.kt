@@ -83,7 +83,7 @@ fun BuyPhoneScreen(
     var brand by remember { mutableStateOf(buybackDraft?.brand ?: TacCatalog.brands.first()) }
     var model by remember { mutableStateOf(buybackDraft?.model ?: "") }
     var ram by remember { mutableStateOf(buybackDraft?.ram ?: "8 GB") }
-    var storage by remember { mutableStateOf(buybackDraft?.storage ?: "128 GB") }
+    var storage by remember { mutableStateOf(buybackDraft?.storage.orEmpty()) }
     var color by remember { mutableStateOf(buybackDraft?.color.orEmpty()) }
     var grade by remember { mutableStateOf(buybackQuote?.conditionGrade ?: DeviceGrade.A) }
 
@@ -172,7 +172,7 @@ fun BuyPhoneScreen(
                 brand = TacCatalog.brands.first()
                 model = ""
                 ram = "8 GB"
-                storage = "128 GB"
+                storage = ""
                 color = ""
                 if (autoFilledBuyPrice) { buyPriceText = ""; autoFilledBuyPrice = false }
                 if (autoFilledTargetSell) { targetSellText = ""; autoFilledTargetSell = false }
@@ -195,7 +195,7 @@ fun BuyPhoneScreen(
                 brand = TacCatalog.brands.first()
                 model = ""
                 ram = "8 GB"
-                storage = "128 GB"
+                storage = ""
                 color = ""
                 if (autoFilledBuyPrice) { buyPriceText = ""; autoFilledBuyPrice = false }
                 if (autoFilledTargetSell) { targetSellText = ""; autoFilledTargetSell = false }
@@ -224,7 +224,7 @@ fun BuyPhoneScreen(
             brand = TacCatalog.brands.first()
             model = ""
             ram = "8 GB"
-            storage = "128 GB"
+            storage = ""
             color = ""
             if (autoFilledBuyPrice) { buyPriceText = ""; autoFilledBuyPrice = false }
             if (autoFilledTargetSell) { targetSellText = ""; autoFilledTargetSell = false }
@@ -263,10 +263,11 @@ fun BuyPhoneScreen(
                 if (filledRam) ram = res.ram
                 if (filledStorage) storage = res.storage
                 if (filledColor) color = res.color
-                if (res.variants.isNotEmpty() && !skipRam && !skipStorage && !skipColor) {
+                if (res.variants.size == 1 && !skipRam && !skipStorage && !skipColor) {
                     val v0 = res.variants.first()
                     selectedVariantKey = "${v0.ram}|${v0.storage}|${v0.color}"
                 } else {
+                    // Do NOT auto-select the first available variant when multiple exist
                     selectedVariantKey = ""
                 }
                 if (buyPriceText.isBlank() && res.baseBuybackPrice > 0) {
