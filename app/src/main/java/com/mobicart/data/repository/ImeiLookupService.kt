@@ -116,22 +116,68 @@ class ImeiLookupService @Inject constructor() {
         }
     }
 
+    private val mfgPrefixRegex = Regex(
+        "^(1\\+|samsung|apple|xiaomi|redmi|poco|vivo mobile|vivo|iqoo|oppo|realme chongqing|realme|oneplus|google|nothing technology|nothing|motorola|honor|huawei|lenovo|nokia|asus|sony|infinix|tecno|itel|lava|micromax|zte)\\s+",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val retailTokenMap = mapOf(
+        "IPHONE" to "iPhone",
+        "IPAD" to "iPad",
+        "IQOO" to "iQOO",
+        "ONEPLUS" to "OnePlus",
+        "POCO" to "POCO",
+        "REDMI" to "Redmi",
+        "REALME" to "Realme",
+        "GALAXY" to "Galaxy",
+        "PIXEL" to "Pixel",
+        "5G" to "5G",
+        "4G" to "4G",
+        "LTE" to "LTE",
+        "SE" to "SE",
+        "FE" to "FE",
+        "GT" to "GT",
+        "CE" to "CE",
+        "XL" to "XL"
+    )
+
     private fun isLikelyModelCode(token: String): Boolean {
         val t = token.trim()
         if (t.isEmpty() || t.equals("N/A", true)) return false
         if (Regex("^\\d{4}$").matches(t)) return true
-        if (Regex("^[A-Z]{1,4}-?[A-Z0-9]{3,}$", RegexOption.IGNORE_CASE).matches(t) && t.any(Char::isDigit) && !t.contains(' ')) return true
-        if (Regex("^(global|china|india|eu|us|na)\\s+model$", RegexOption.IGNORE_CASE).matches(t)) return true
+        if (Regex("^(global|china|india|eu|us|na)(\\s+model)?$", RegexOption.IGNORE_CASE).matches(t)) return true
+        if (Regex("^international(\\s+model)?$", RegexOption.IGNORE_CASE).matches(t)) return true
+        if (Regex("^(intel|qualcomm|qc|sd|snapdragon|mediatek|mtk|dimensity|tensor|exynos|bionic)\\b", RegexOption.IGNORE_CASE).containsMatchIn(t)) return true
+        val withoutYear = t.replace(Regex("(20[1-2]\\d)$"), "").trim().ifEmpty { t }
+        val bare = withoutYear.replace(mfgPrefixRegex, "").trim()
+        val check = bare.ifEmpty { withoutYear }
+        if (!check.contains(' ') && check.any(Char::isDigit) && check.any { it.isLetter() }) {
+            if (Regex("^[A-Z]{1,4}-?[A-Z0-9]{2,}(/[A-Z0-9]{1,4})?$", RegexOption.IGNORE_CASE).matches(check)) return true
+            if (Regex("^\\d{4,7}[A-Z0-9]{2,}(/[A-Z0-9]{1,4})?$", RegexOption.IGNORE_CASE).matches(check)) return true
+        }
         return false
     }
 
-    private fun titleCaseIfAllCaps(s: String): String {
-        if (s != s.uppercase()) return s
-        val upperTokens = setOf("5G", "4G", "LTE", "SE", "XL", "GT", "FE", "CE")
-        return s.lowercase().split(Regex("\\s+")).joinToString(" ") { w ->
+    private fun formatMarketingName(s: String): String {
+        val cleaned = s.replace(Regex("\\s+"), " ").replace(Regex("\\s*\\("), " (").trim()
+        if (cleaned != cleaned.uppercase()) {
+            return cleaned.replace(Regex("\\b(Iphone|Ipad|Iqoo|Oneplus|Poco)\\b")) { m ->
+                retailTokenMap[m.value.uppercase()] ?: m.value
+            }
+        }
+        return cleaned.lowercase().split(Regex("\\s+")).joinToString(" ") { w ->
+            val up = w.uppercase()
             when {
-                upperTokens.contains(w.uppercase()) -> w.uppercase()
-                w.firstOrNull()?.isDigit() == true -> w.uppercase()
+                retailTokenMap.containsKey(up) -> retailTokenMap[up]!!
+                Regex("^[a-z]\\d+x(\\+)?$", RegexOption.IGNORE_CASE).matches(w) -> {
+                    val suffix = if (w.endsWith("+")) "+" else ""
+                    val core = if (suffix.isNotEmpty()) w.dropLast(1) else w
+                    core.first().uppercase() + core.substring(1, core.length - 1).uppercase() + "x" + suffix
+                }
+                Regex("^(pro|max|ultra|plus|mini|lite|fold|flip|note|air|edge|nord|prime|neo|ace)$", RegexOption.IGNORE_CASE).matches(w) ->
+                    w.replaceFirstChar { it.uppercase() }
+                w.firstOrNull()?.isDigit() == true -> up
+                Regex("^[a-z]\\d+[a-z]*\\+?$", RegexOption.IGNORE_CASE).matches(w) -> up
                 else -> w.replaceFirstChar { it.uppercase() }
             }
         }
@@ -142,24 +188,51 @@ class ImeiLookupService @Inject constructor() {
         val specs = rawSpecs.trim()
         val parts = specs.split(",").map { it.trim() }.filter { it.isNotEmpty() && !it.equals("N/A", true) }
 
-        val yearRegex = Regex("\\b(20[0-2]\\d)\\b")
-        val releaseYear = parts.firstNotNullOfOrNull { yearRegex.find(it)?.groupValues?.get(1) }.orEmpty()
+        var releaseYear = ""
+        for (p in parts) {
+            val standalone = Regex("\\b(20[0-2]\\d)\\b").find(p)
+            if (standalone != null) { releaseYear = standalone.groupValues[1]; break }
+            val glued = Regex("[A-Z0-9-](20[1-2]\\d)$", RegexOption.IGNORE_CASE).find(p)
+            if (glued != null) { releaseYear = glued.groupValues[1]; break }
+        }
 
-        val candidates = parts.filter { !isLikelyModelCode(it) }.map { p ->
-            val stripped = p.replace(Regex("(20[1-2]\\d)$"), "").trim()
-            stripped.ifEmpty { p }
-        }.filter { it.isNotEmpty() && !Regex("^[\\d\\s-]+$").matches(it) && !it.equals(rawBrand, true) }
+        var modelCode = ""
+        for (p in parts) {
+            val stripped = p.replace(mfgPrefixRegex, "").trim()
+            val withoutYear = if (releaseYear.isNotEmpty() && stripped.endsWith(releaseYear) && stripped.length > releaseYear.length + 3) {
+                stripped.dropLast(releaseYear.length).trim()
+            } else stripped
+            if (!withoutYear.contains(' ') && withoutYear.any(Char::isLetter) && withoutYear.any(Char::isDigit) && withoutYear.length in 4..18) {
+                modelCode = withoutYear
+                break
+            }
+        }
 
-        val modelCode = parts.firstOrNull { isLikelyModelCode(it) && !Regex("^\\d{4}$").matches(it) }.orEmpty()
+        val descriptive = parts
+            .filter { !isLikelyModelCode(it) }
+            .map { p -> p.replace(Regex("(20[1-2]\\d)$"), "").trim().ifEmpty { p } }
+            .filter { it.isNotEmpty() && !Regex("^[\\d\\s-]+$").matches(it) && !it.equals(rawBrand, true) }
+            .filter { p ->
+                val stripped = p.replace(mfgPrefixRegex, "").trim()
+                stripped.isNotEmpty() && !isLikelyModelCode(stripped)
+            }
 
-        var picked = candidates.firstOrNull { it != it.uppercase() }
-            ?: candidates.firstOrNull()
+        var picked = descriptive.firstOrNull { it != it.uppercase() && !Regex("^.+\\s+(mobile|chongqing|technology)\\s+", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            ?: descriptive.firstOrNull { !Regex("^.+\\s+(mobile|chongqing|technology)\\s+", RegexOption.IGNORE_CASE).containsMatchIn(it) }
             ?: modelCode
         if (picked.isNotEmpty()) {
-            picked = titleCaseIfAllCaps(picked).replace(Regex("\\s+"), " ").trim()
+            picked = formatMarketingName(picked)
             if (brand.isNotEmpty() && picked.startsWith("$brand ", ignoreCase = true)) {
                 val rest = picked.substring(brand.length).trim()
-                if (rest.isNotEmpty() && !rest.startsWith("phone", ignoreCase = true)) picked = rest
+                if (rest.isNotEmpty() && !rest.startsWith("phone", ignoreCase = true) && !Regex("^\\d+[a-z]*\\+?$", RegexOption.IGNORE_CASE).matches(rest)) {
+                    picked = rest
+                }
+            }
+            if (brand.equals("Nothing", true) && !picked.startsWith("Nothing", true) && picked.startsWith("Phone", true)) {
+                picked = "Nothing $picked"
+            }
+            if (brand.equals("iQOO", true) && picked.firstOrNull()?.isDigit() == true) {
+                picked = "iQOO $picked"
             }
         }
         return Triple(brand, picked, Triple(modelCode, releaseYear, ""))
@@ -230,9 +303,13 @@ class ImeiLookupService @Inject constructor() {
     }
 
     private fun buildFoundMessage(brand: String, model: String, code: String, year: String, source: String, missing: List<String>): String {
-        val meta = listOf(code, year).filter { it.isNotBlank() }.joinToString(" · ")
+        val meta = listOf(if (code.isNotBlank()) "Model No: $code" else "", year).filter { it.isNotBlank() }.joinToString(" · ")
         val title = listOf(brand, model).filter { it.isNotBlank() }.joinToString(" ")
         val base = "Device details found. $title${if (meta.isNotBlank()) " ($meta)" else ""} • $source"
+        val isCodeOnly = code.isNotBlank() && model.isNotBlank() &&
+            model.replace(" ", "").uppercase().contains(code.uppercase()) &&
+            model.length <= code.length + brand.length + 3
+        if (isCodeOnly) return "$base — Technical model code only; verify marketing name manually."
         return if (missing.isNotEmpty()) "$base — Select ${missing.joinToString(", ")} manually." else base
     }
 

@@ -14,8 +14,8 @@ android {
         applicationId = "com.mkcom.mobicart"
         minSdk = 24
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.12.0"
+        versionCode = 15
+        versionName = "1.12.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val imeiApiUrl = (project.findProperty("IMEI_API_URL") as? String)?.trim().orEmpty()
         buildConfigField("String", "IMEI_API_URL", "\"$imeiApiUrl\"")
